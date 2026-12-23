@@ -38,6 +38,8 @@ _SERVICE_PORTS: dict[str, list[int]] = {
     "RTSP": [554, 7447, 8554],
     # UniFi Protect
     "UniFiProtect": [7443, 7444],
+    # VMware authentication daemon (ESXi host management, VMware Workstation)
+    "VMwareAuthd": [902],
     # Directory
     "LDAP": [389, 636],
     # Databases

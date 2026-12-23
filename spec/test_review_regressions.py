@@ -84,9 +84,13 @@ def enterprise_cache(tmp_path):
 def test_dhcpv6_enterprise_resolves_from_iana(enterprise_cache):
     """The official registry supplies the device's manufacturer."""
     matcher = SignatureMatcher(enterprise_cache)
-    hits = matcher.match_dhcpv6(enterprise_id=311)
-    assert any(hit.source == "iana_enterprise" and hit.manufacturer == "Microsoft"
+    hits = matcher.match_dhcpv6(enterprise_id=9)
+    assert any(hit.source == "iana_enterprise" and hit.manufacturer == "ciscoSystems"
                for hit in hits)
+    # 311 is the Windows DHCPv6 client's number: an OS, not the hardware maker.
+    hits = matcher.match_dhcpv6(enterprise_id=311)
+    assert any(hit.source == "iana_enterprise" and hit.os_family == "Windows"
+               and hit.manufacturer is None for hit in hits)
 
 
 def test_dhcpv6_enterprise_misses_unknown_number(enterprise_cache):
@@ -106,7 +110,8 @@ def test_iana_enterprise_accepts_plain_string_entries(enterprise_cache):
 def test_iana_lookup_failure_does_not_discard_other_dhcpv6_evidence(enterprise_cache):
     """A crash in the IANA fallback used to drop every hit collected so far."""
     matcher = SignatureMatcher(enterprise_cache)
-    hits = matcher.match_dhcpv6(oro="23,24,17,39", enterprise_id=999999)
+    # An exact ORO pattern: loose subset matches (e.g. via 23,24) no longer count.
+    hits = matcher.match_dhcpv6(oro="17,23,24", enterprise_id=999999)
     # Must not raise, and the ORO evidence must survive.
     assert any(h.source == "dhcpv6" for h in hits)
 

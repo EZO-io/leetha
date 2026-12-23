@@ -425,13 +425,20 @@ class NameResolutionProcessor(Processor):
         query_name = packet.get("query_name")
         query_type = packet.get("query_type", "llmnr")
         netbios_suffix = packet.get("netbios_suffix")
+        nbns_kind = packet.get("nbns_kind", "query")
 
-        if query_name:
+        # Only a name the sender claims for itself is its hostname. Queries,
+        # group names and browse traffic are about other names. A unique
+        # <1D>/<1B> (master browser) name is the workgroup, not the host, so
+        # for NetBIOS only the <00> workstation and <20> server names count.
+        is_own = nbns_kind in ("own_name", "node_status") and (
+            query_type != "netbios" or netbios_suffix in (0x00, 0x20))
+        if query_name and is_own:
             evidence.append(Evidence(
                 source="netbios", method="exact", certainty=0.70,
                 hostname=query_name,
                 raw={"query_name": query_name, "query_type": query_type,
-                     "netbios_suffix": netbios_suffix},
+                     "netbios_suffix": netbios_suffix, "nbns_kind": nbns_kind},
             ))
             # Hostname pattern matching on NetBIOS name
             from leetha.patterns.matching import match_hostname

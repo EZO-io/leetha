@@ -73,4 +73,8 @@ async def test_forwarded_tcp_evidence_never_enters_gateway_verdict():
     )
     pipeline._fingerprint_lookup = lambda protocol, packet: []
     await pipeline.process(_packet("tcp_syn", "8.8.8.8", ttl=43))
-    assert not pipeline._evidence_buffer.get(mac)
+    # Only the gateway's own MAC (OUI) lookup may survive a forwarded frame;
+    # nothing derived from the forwarded IP payload.
+    buf = pipeline._evidence_buffer.get(mac) or []
+    assert all(e.source == "oui" for e in buf)
+    assert not any(e.vendor == "MikroTik" for e in buf)

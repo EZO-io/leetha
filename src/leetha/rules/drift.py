@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from leetha.rules.registry import register_rule
 from leetha.rules.base import FindingRule as RuleBase
 from leetha.store.models import Host, Finding, FindingRule, AlertSeverity
@@ -116,11 +116,15 @@ class AddrConflictRule(RuleBase):
         if now - last < _ADDR_CONFLICT_COOLDOWN:
             return None
 
-        # Only consider recently-active hosts to avoid stale conflicts
+        # Only consider recently-active hosts to avoid stale conflicts.
+        # last_active is stored as ISO-8601 with "T" and "+00:00"; SQLite's
+        # datetime() yields "YYYY-MM-DD HH:MM:SS", which compares wrongly
+        # as a string, so the cutoff is computed in the same ISO format.
+        cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
         cursor = await store.connection.execute(
             "SELECT hw_addr FROM hosts WHERE ip_addr = ? AND hw_addr != ? "
-            "AND last_active > datetime('now', '-5 minutes')",
-            (host.ip_addr, host.hw_addr),
+            "AND last_active > ?",
+            (host.ip_addr, host.hw_addr, cutoff),
         )
         conflicts = await cursor.fetchall()
         if not conflicts:

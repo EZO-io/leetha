@@ -998,6 +998,7 @@ _MOBILE_DEVICE_TYPES = frozenset({"phone", "mobile", "tablet"})
 # still match EXACTLY; they just can't fingerprint a device by being a subset
 # of its (larger) request list.
 _MIN_SUBSET_OPT_COUNT = 6
+_MIN_SUBSET_COVERAGE = 0.65  # pattern must explain most of the device's list
 
 
 def _load_dhcp_patterns():
@@ -1059,15 +1060,16 @@ def match_dhcp_opt55(options: str) -> Optional[Dict]:
         normalized = ",".join(str(o) for o in sorted(opts))
     except ValueError:
         normalized = options
+        opts = []
 
     for candidate in (normalized, options):
         if candidate in opt55:
             device_type, os_family, manufacturer, confidence = opt55[candidate]
-            return {
+            return _apple_opt55_refine({
                 "device_type": device_type, "os_family": os_family,
                 "manufacturer": manufacturer, "confidence": confidence,
                 "match_source": "dhcp_opt55_exact",
-            }
+            }, set(opts))
 
     try:
         input_set = set(opts)
@@ -1087,6 +1089,10 @@ def match_dhcp_opt55(options: str) -> Optional[Dict]:
             psize = len(pattern_set)
             if psize < _MIN_SUBSET_OPT_COUNT:
                 continue  # too generic/short to fingerprint via subset
+            if psize / max(len(input_set), 1) < _MIN_SUBSET_COVERAGE:
+                # A short pattern inside a much longer list (a 6-option
+                # Siemens PLC pattern inside systemd-networkd's 12) is chance.
+                continue
             if psize <= best_set_size:
                 continue
             if pattern_set.issubset(input_set) and pattern_set != input_set:
@@ -1101,9 +1107,31 @@ def match_dhcp_opt55(options: str) -> Optional[Dict]:
                 best_set_size = psize
 
         if best_set is not None:
-            return best_set
+            return _apple_opt55_refine(best_set, input_set)
 
     return None
+
+
+# LDAP (95) and NetBIOS name server / node type (44, 46): requested by
+# macOS, not by iOS / iPadOS / watchOS / tvOS.
+_APPLE_MAC_ONLY_OPTS = frozenset({95, 44, 46})
+
+
+def _apple_opt55_refine(match: Dict, opts: set) -> Dict:
+    """Decide macOS vs Apple mobile OS from the device's *own* option list.
+
+    A partial match can land on any Apple entry, so the matched pattern's
+    label is not reliable. Neither list tells a laptop from a desktop or a
+    phone from a watch, so no category is claimed.
+    """
+    if match.get("manufacturer") != "Apple":
+        return match
+    label = match.get("os_family") or ""
+    if _APPLE_MAC_ONLY_OPTS <= set(opts):
+        os_family = label if label.startswith("macOS") else "macOS"
+    else:
+        os_family = label if label.startswith(("iOS", "iPadOS")) else "iOS"
+    return {**match, "os_family": os_family, "device_type": None}
 
 
 def match_dhcp_opt60(vendor_class: str) -> Optional[Dict]:
@@ -1146,6 +1174,10 @@ def _load_dhcpv6_data():
     # vendor_class: list of dicts
     # duid_types: str(int) -> str
     return data
+
+
+_MIN_ORO_SUBSET = 3
+_MIN_ORO_COVERAGE = 0.75  # strictly more than this share of the device's list
 
 
 def match_dhcpv6_oro(oro: str) -> Optional[Dict]:
@@ -1194,6 +1226,13 @@ def match_dhcpv6_oro(oro: str) -> Optional[Dict]:
     best_match_size = 0
     for pattern_key, (device_type, os_family, manufacturer, confidence) in ORO_PATTERNS.items():
         pattern_opts = set(pattern_key.split(","))
+        # Almost every DHCPv6 client asks for 23,24 (DNS servers + search
+        # list), so a short pattern contained in a longer list says nothing.
+        # Only a specific pattern that explains most of the list may match.
+        if len(pattern_opts) < _MIN_ORO_SUBSET:
+            continue
+        if len(pattern_opts) / max(len(input_opts), 1) <= _MIN_ORO_COVERAGE:
+            continue
         if pattern_opts.issubset(input_opts) and len(pattern_opts) > best_match_size:
             best_match = {
                 "device_type": device_type, "os_family": os_family,
@@ -1325,20 +1364,28 @@ def match_netbios_suffix(suffix: int) -> Optional[Dict]:
     entry = _NETBIOS_SUFFIXES.get(suffix)
     if entry is None:
         return None
+    # Samba (macOS, Linux, NAS) registers the same suffixes as Windows, and
+    # every PC with file sharing on registers 0x20, so a suffix says nothing
+    # about the OS and almost nothing about the role. Only the unique domain
+    # master browser name (0x1B) is a server role.
     return {
         "service": entry["service"],
-        "device_type": entry["device_type"],
-        "os_family": "Windows",
-        "confidence": 80,
+        "device_type": "server" if suffix == 0x1B else None,
+        "os_family": None,
+        "confidence": 40,
     }
 
 
 def match_llmnr_query(query_name: str) -> Dict:
-    """Identify a host from an LLMNR query (strong Windows indicator)."""
+    """Weak Windows hint from LLMNR/NetBIOS traffic.
+
+    Windows speaks these by default, but so do systemd-resolved and Samba,
+    so this must lose to any real platform evidence (mDNS, DHCP).
+    """
     return {
         "hostname": query_name,
         "os_family": "Windows",
-        "confidence": 75,
+        "confidence": 30,
     }
 
 

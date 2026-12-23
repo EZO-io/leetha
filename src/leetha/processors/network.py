@@ -89,6 +89,16 @@ class NetworkDiscoveryProcessor(Processor):
                     platform=opt60_match.get("os_family"),
                     raw={"opt60": opt60, "match": opt60_match},
                 ))
+            # Android's DHCP client sends "android-dhcp-" + Build.VERSION.RELEASE
+            # ("android-dhcp-16", older "android-dhcp-7.1.2"): the OS release.
+            import re
+            m = re.fullmatch(r"android-dhcp-(\d+(?:\.\d+)*)", opt60.strip(), re.IGNORECASE)
+            if m:
+                evidence.append(Evidence(
+                    source="dhcpv4_vendor", method="exact", certainty=0.85,
+                    platform="Android", platform_version=m.group(1),
+                    raw={"opt60": opt60, "android_release": m.group(1)},
+                ))
 
         if opt55:
             evidence.append(Evidence(

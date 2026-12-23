@@ -227,6 +227,10 @@ _MULTI_PRODUCT_VENDORS = frozenset({
     "Panasonic",
     "TCL",
     "Bosch",
+    # ODMs / module makers whose OUI feed type is one vendor-wide label
+    "WNC", "Wistron NeWeb", "Wistron",
+    "MSI", "Micro-Star",
+    "Intel",
 })
 
 
@@ -281,7 +285,10 @@ _VENDOR_TO_DEFAULT_OS: dict[str, str | dict[str, str]] = {
     "allen-bradley": {"plc": "VxWorks", "_default": None},
     "abb": {"plc": "QNX", "_default": None},
     "honeywell": {"plc": "VxWorks", "_default": None},
-    "apple": {"phone": "iOS", "tablet": "iPadOS", "computer": "macOS", "smart_speaker": "HomePod OS", "smart_tv": "tvOS", "_default": "macOS"},
+    "apple": {"phone": "iOS", "tablet": "iPadOS", "computer": "macOS", "smart_speaker": "HomePod OS", "smart_tv": "tvOS",
+              # An Apple device can be a phone, watch, TV or Mac: with no
+              # category there is no basis for guessing the OS.
+              "_default": None},
     "samsung": {"phone": "Android", "tablet": "Android", "smart_tv": "Tizen", "smart_speaker": "Android", "_default": None},
     "google": {"smart_speaker": "Cast OS", "smart_display": "Cast OS", "smart_home": "Cast OS", "phone": "Android", "_default": None},
     "amazon": {"smart_speaker": "Fire OS", "tablet": "Fire OS", "_default": None},

@@ -60,31 +60,31 @@
     "confidence": 85
   },
   "1,121,3,6,15,119,252,95,44,46": {
-    "device_type": "workstation",
+    "device_type": null,
     "os_family": "macOS",
     "manufacturer": "Apple",
     "confidence": 90
   },
   "1,3,6,15,119,252": {
-    "device_type": "mobile",
+    "device_type": null,
     "os_family": "iOS",
     "manufacturer": "Apple",
     "confidence": 85
   },
   "1,3,6,15,119,252,95,44,46": {
-    "device_type": "mobile",
+    "device_type": null,
     "os_family": "iOS",
     "manufacturer": "Apple",
     "confidence": 88
   },
   "1,121,3,6,15,119,252": {
-    "device_type": "workstation",
+    "device_type": null,
     "os_family": "macOS",
     "manufacturer": "Apple",
     "confidence": 85
   },
   "1,3,6,15,119,95,252,44,46,47": {
-    "device_type": "tablet",
+    "device_type": null,
     "os_family": "iPadOS",
     "manufacturer": "Apple",
     "confidence": 88
@@ -252,19 +252,19 @@
     "confidence": 60
   },
   "1,3,6,15,119,252,95,44,46,101": {
-    "device_type": "mobile",
+    "device_type": null,
     "os_family": "iOS 16+",
     "manufacturer": "Apple",
     "confidence": 90
   },
   "1,121,3,6,15,119,252,95,44,46,101": {
-    "device_type": "workstation",
+    "device_type": null,
     "os_family": "macOS 13+",
     "manufacturer": "Apple",
     "confidence": 92
   },
   "1,3,6,15,119,252,44,46,47,95": {
-    "device_type": "tablet",
+    "device_type": null,
     "os_family": "iPadOS",
     "manufacturer": "Apple",
     "confidence": 88

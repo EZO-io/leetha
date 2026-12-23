@@ -81,7 +81,7 @@
   },
   {
     "match": ".+['\\u2019]?s?[_-]iMac",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "iMac",
@@ -89,7 +89,7 @@
   },
   {
     "match": ".+['\\u2019]?s?[_-]Mac[_-]?mini",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "Mac mini",
@@ -97,7 +97,7 @@
   },
   {
     "match": ".+['\\u2019]?s?[_-]Mac[_-]?Pro",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "Mac Pro",
@@ -105,7 +105,7 @@
   },
   {
     "match": ".+['\\u2019]?s?[_-]Mac[_-]?Studio",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "Mac Studio",
@@ -113,7 +113,7 @@
   },
   {
     "match": "^iMac",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "iMac",
@@ -121,7 +121,7 @@
   },
   {
     "match": "^Mac[_-]?mini",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "Mac mini",
@@ -129,7 +129,7 @@
   },
   {
     "match": "^Mac[_-]?Pro",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "Mac Pro",
@@ -137,7 +137,7 @@
   },
   {
     "match": "^Mac[_-]?Studio",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Apple",
     "platform": "macOS",
     "model": "Mac Studio",
@@ -690,7 +690,7 @@
   {
     "match": "^DESKTOP-[A-Z0-9]{5,8}$",
     "category": "workstation",
-    "vendor": "Microsoft",
+    "vendor": null,
     "platform": "Windows",
     "model": null,
     "certainty": 88
@@ -698,7 +698,7 @@
   {
     "match": "^LAPTOP-[A-Z0-9]{5,8}$",
     "category": "laptop",
-    "vendor": "Microsoft",
+    "vendor": null,
     "platform": "Windows",
     "model": null,
     "certainty": 88
@@ -1304,14 +1304,6 @@
     "certainty": 90
   },
   {
-    "match": "DESKTOP-[A-Z0-9]+$",
-    "category": "desktop",
-    "vendor": null,
-    "platform": "Windows",
-    "model": null,
-    "certainty": 70
-  },
-  {
     "match": "^LAPTOP-[A-Z0-9]+$",
     "category": "laptop",
     "vendor": null,
@@ -1721,7 +1713,7 @@
   },
   {
     "match": "(?i)^OPTIPLEX[_-]?\\d",
-    "category": "desktop",
+    "category": "workstation",
     "vendor": "Dell",
     "platform": "Windows",
     "model": null,
@@ -2440,5 +2432,12 @@
   {"match": "(?i)^bambulab|^bbl-", "category": "3d_printer", "vendor": "Bambu Lab", "platform": null, "certainty": 88},
   {"match": "(?i)^prusa", "category": "3d_printer", "vendor": "Prusa", "platform": "PrusaLink", "certainty": 88},
   {"match": "(?i)^Square[_-]", "category": "pos_terminal", "vendor": "Square", "platform": null, "certainty": 85},
-  {"match": "(?i)^Clover[_-]", "category": "pos_terminal", "vendor": "Clover", "platform": null, "certainty": 85}
+  {"match": "(?i)^Clover[_-]", "category": "pos_terminal", "vendor": "Clover", "platform": null, "certainty": 85},
+  {"match": "(?i)(^|[-_])HP[-_](.*[-_])?(Desktop|All-in-One|EliteDesk|ProDesk)([-_]|$)", "category": "workstation", "vendor": "HP", "platform": null, "certainty": 85},
+  {"match": "(?i)(^|[-_])(HP[-_])?(ProBook|EliteBook|ZBook)([-_]|$)|(^|[-_])HP[-_](Laptop|Notebook|Pavilion|Victus|OMEN|Spectre|ENVY)([-_]|$)", "category": "laptop", "vendor": "HP", "platform": null, "certainty": 85},
+  {"match": "(?i)(^|[-_])(Lenovo[-_])?(ThinkPad|IdeaPad)([-_]|$)", "category": "laptop", "vendor": "Lenovo", "platform": null, "certainty": 85},
+  {"match": "(?i)(^|[-_])(Dell[-_])?(Latitude|XPS)([-_]|$)", "category": "laptop", "vendor": "Dell", "platform": null, "certainty": 85},
+  {"match": "(?i)(^|[-_])(Notebook|Laptop)([-_]|$)", "category": "laptop", "vendor": null, "platform": null, "certainty": 75},
+  {"match": "(?i)(^|[-_])(Redmi|POCO)([-_]|$)", "category": "phone", "vendor": "Xiaomi", "platform": "Android", "certainty": 85},
+  {"match": "(?i)(^|[-_])moto[-_ ]?[a-z]?\\d", "category": "phone", "vendor": "Motorola", "platform": "Android", "certainty": 80}
 ]

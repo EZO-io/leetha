@@ -153,6 +153,9 @@ class Pipeline:
                     "p0f_options", "window_scale", "df", "satori_sig"),
         "service_banner": ("service", "raw_banner", "server", "software", "native_os", "native_lanman"),
         "tls": ("ja3_hash", "ja4", "sni"),
+        # Without an entry the lookup runs once per MAC -- usually on a
+        # WORKGROUP query -- and later own-name packets never reach it.
+        "netbios": ("query_type", "nbns_kind", "netbios_suffix", "query_name"),
     }
 
     def _scrub_infra_mdns(self, hw_addr: str) -> None:
@@ -450,7 +453,10 @@ class Pipeline:
                 logger.debug("Fingerprint lookup failed for %s", protocol, exc_info=True)
 
         if forwarded_identity:
-            evidence_list = []
+            # The IP payload belongs to another host, but the frame's MAC is
+            # still this gateway's own: keep its one-time OUI lookup, which
+            # is never repeated (_oui_checked).
+            evidence_list = [e for e in evidence_list if e.source == "oui"]
 
         # Cross-validate: mDNS traffic is unreliable for source attribution
         # because routers/gateways/APs forward multicast, rewriting the
@@ -941,7 +947,9 @@ class Pipeline:
         elif protocol == "ssdp":
             m = self._lookup.match_ssdp_server(
                 server=data.get("server"),
-                st=data.get("st"),
+                # In an M-SEARCH, ST is what the host is *looking for*
+                # (Windows searches for InternetGatewayDevice), not what it is.
+                st=data.get("st") if data.get("ssdp_type") != "m-search" else None,
             )
             if m:
                 hits.append(m)
@@ -988,6 +996,7 @@ class Pipeline:
                 query_name=data.get("query_name", ""),
                 query_type=data.get("query_type", "llmnr"),
                 netbios_suffix=data.get("netbios_suffix"),
+                nbns_kind=data.get("nbns_kind", "query"),
             )
             if m:
                 hits.append(m)
