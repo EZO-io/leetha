@@ -211,6 +211,7 @@ class LeethaApp:
             on_gateway_hint=self._on_gateway_hint,
             is_local_mac=self.is_local_device,
             on_new_host=self._on_new_host_discovered,
+            record_sightings=self.config.record_sightings,
         )
 
         self._running = True
@@ -433,6 +434,7 @@ class LeethaApp:
             store=thread_store,
             is_local_mac=self.is_local_device,
             lookup=self.pipeline._lookup if self.pipeline else None,
+            record_sightings=self.config.record_sightings,
         )
 
         # Reference to the main event loop for thread-safe event dispatch
