@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ARP or DHCP names it.
 - `mdns_browse` (services a device looks for) and `mdns_probe` (host name a device claims)
   evidence, and an informational `mdns_reattributed` finding.
+- `_dosvc._tcp` (Windows Delivery Optimization) in mDNS identifies a Windows workstation.
+
+### Changed
+- Requires `scapy>=2.6`. Older versions return only the first record of each DNS section.
 
 ### Fixed
 - Known answers in mDNS queries no longer give the sender another device's identity, hostname

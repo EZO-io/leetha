@@ -135,6 +135,9 @@ class NameResolutionProcessor(Processor):
     # a known-CID allowlist) strips category/platform/vendor when the
     # packet is likely a reflection.
     _EXCLUSIVE_SERVICES: dict[str, dict] = {
+        # Windows Delivery Optimization: Windows 10/11 desktops and laptops.
+        # No vendor -- the hardware maker is not Microsoft.
+        "_dosvc._tcp": {"category": "workstation", "platform": "Windows", "certainty": 0.85},
         # Apple
         "_apple-mobdev2._tcp": {"vendor": "Apple", "category": "phone", "platform": "iOS", "certainty": 0.97},
         "_apple-mobdev._tcp": {"vendor": "Apple", "category": "phone", "platform": "iOS", "certainty": 0.97},
