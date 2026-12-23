@@ -644,6 +644,22 @@ def _match_unifiprotect(payload: bytes) -> dict | None:
     return None
 
 
+def _match_vmwareauthd(payload: bytes) -> dict | None:
+    """``220 VMware Authentication Daemon Version 1.10: SSL Required, ...``"""
+    if not payload.startswith(b"220 VMware Authentication Daemon"):
+        return None
+    text = payload.decode("ascii", errors="replace").strip()
+    m = re.search(r"Version ([\d.]+)", text)
+    result: dict = {
+        "service": "vmware_authd",
+        "software": "VMware Authentication Daemon",
+        "raw_banner": text,
+    }
+    if m:
+        result["version"] = m.group(1)
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Dispatch table
 # ---------------------------------------------------------------------------
@@ -680,6 +696,7 @@ _MATCHERS: dict[str, Callable[[bytes], dict | None]] = {
     "bgp": _match_bgp,
     "pptp": _match_pptp,
     "unifiprotect": _match_unifiprotect,
+    "vmwareauthd": _match_vmwareauthd,
 }
 
 

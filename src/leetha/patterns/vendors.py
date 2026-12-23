@@ -13806,6 +13806,10 @@ def load_oui_data(cache_dir=None) -> Dict[str, Dict]:
                         oui_dict[prefix] = {
                             "manufacturer": info.get("vendor") or info.get("vendor_short"),
                             "device_type": raw_dtype.lower() if raw_dtype else "unknown",
+                            # The feed labels every OUI of a vendor with one
+                            # type (all HP Inc. = Printer): vendor-wide, not
+                            # knowledge about this prefix.
+                            "type_source": "feed_vendor" if raw_dtype else None,
                             "category": "unknown",
                             "model": None,
                             "status": info.get("status", "current"),
@@ -13821,14 +13825,20 @@ def load_oui_data(cache_dir=None) -> Dict[str, Dict]:
         for prefix, (device_type, category, model_hint) in prefix_dict.items():
             upstream = oui_dict.get(prefix)
             if upstream:
+                # Fill-only: the built-in tables are just as vendor-wide as
+                # the feed (all Apple prefixes = "computer"), so they must not
+                # override it -- that would also drop the gateway auto-flag
+                # for feed "Router" prefixes.
                 if upstream.get("device_type") in (None, "", "unknown"):
                     upstream["device_type"] = device_type
+                    upstream["type_source"] = "builtin_prefix"
                 upstream["category"] = category
                 upstream["model"] = model_hint
             else:
                 oui_dict[prefix] = {
                     "manufacturer": vendor_name,
                     "device_type": device_type,
+                    "type_source": "builtin_prefix",
                     "category": category,
                     "model": model_hint,
                 }

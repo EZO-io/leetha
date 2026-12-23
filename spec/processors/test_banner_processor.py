@@ -20,8 +20,11 @@ class TestBannerProcessor:
         ev = result[0]
         assert ev.source == "passive_banner"
         assert ev.certainty == 0.30  # SSH certainty lowered to avoid false server classification
-        assert ev.vendor == "OpenSSH"
-        assert ev.platform_version == "9.2p1"
+        # OpenSSH is software, not the hardware vendor; 9.2p1 is the SSH
+        # version, not the OS version.
+        assert ev.vendor is None
+        assert ev.platform_version is None
+        assert ev.category is None
         assert ev.platform == "Linux"
 
     def test_mysql_banner(self):
@@ -34,7 +37,8 @@ class TestBannerProcessor:
         result = self.processor.analyze(pkt)
         assert len(result) == 1
         ev = result[0]
-        assert ev.vendor == "MySQL"
+        assert ev.vendor is None  # MySQL is software, not the device maker
+        assert ev.platform_version is None
         assert ev.category == "server"
 
     def test_smb_banner(self):
@@ -83,7 +87,9 @@ class TestBannerProcessor:
         assert len(result) == 1
         ev = result[0]
         assert ev.source == "passive_banner"
-        assert ev.vendor == "SomeServer"
+        # Unknown software is never copied into the vendor field.
+        assert ev.vendor is None
+        assert ev.raw["software"] == "SomeServer"
 
     def test_empty_fields_returns_empty(self):
         pkt = CapturedPacket(

@@ -1,16 +1,19 @@
 """Banner processor — converts passive service banners into Evidence."""
 from __future__ import annotations
 
+import re
+
 from leetha.processors.registry import register_processor
 from leetha.processors.base import Processor
 from leetha.capture.packets import CapturedPacket
 from leetha.evidence.models import Evidence
 
 
-_SERVICE_CATEGORIES: dict[str, tuple[str, float]] = {
-    # Generic services: low certainty since many non-servers run these
-    "ssh": ("server", 0.30),
-    "ftp": ("server", 0.40),
+_SERVICE_CATEGORIES: dict[str, tuple[str | None, float]] = {
+    # Generic services say nothing about the device class: laptops, routers
+    # and NAS boxes run SSH/FTP too. No category; certainty stays low.
+    "ssh": (None, 0.30),
+    "ftp": (None, 0.40),
     "smtp": ("server", 0.50),
     "imap": ("server", 0.50),
     "pop3": ("server", 0.50),
@@ -47,24 +50,10 @@ _SERVICE_PLATFORMS: dict[str, str] = {
     "mssql": "Windows",
 }
 
+# Software that identifies the *device maker*. Generic software projects
+# (OpenSSH, MySQL, Postfix, Docker, MS SQL Server ...) run on any hardware and
+# are not vendors; unknown software is never copied into the vendor field.
 _SOFTWARE_VENDORS: dict[str, str] = {
-    "openssh": "OpenSSH",
-    "dropbear": "Dropbear",
-    "proftpd": "ProFTPD",
-    "vsftpd": "vsFTPd",
-    "postfix": "Postfix",
-    "exim": "Exim",
-    "dovecot": "Dovecot",
-    "mysql": "MySQL",
-    "mariadb": "MariaDB",
-    "postgresql": "PostgreSQL",
-    "microsoft sql server": "Microsoft",
-    "mongodb": "MongoDB",
-    "redis": "Redis",
-    "elasticsearch": "Elastic",
-    "docker": "Docker",
-    "kubernetes": "Kubernetes",
-    "rabbitmq": "RabbitMQ",
     "unifi protect": "Ubiquiti",
     "ubiquiti": "Ubiquiti",
 }
@@ -80,7 +69,29 @@ _SSH_OS_HINTS: dict[str, str] = {
     "amzn": "Linux",
     "alpine": "Linux",
     "arch": "Linux",
+    "for_windows": "Windows",   # OpenSSH_for_Windows_9.5
 }
+
+# OpenSSH version + distro package revision -> OS release. Only banners
+# confirmed on real hosts; the OpenSSH version is part of the key because a
+# revision alone is ambiguous ("4ubuntu0" is both 18.04 and 20.04).
+_SSH_DISTRO_RELEASES: dict[str, str] = {
+    "9.6p1 ubuntu-3ubuntu13": "Ubuntu 24.04",
+    "8.9p1 ubuntu-3ubuntu0": "Ubuntu 22.04",
+}
+
+
+def _ssh_os_hint(raw_banner: str) -> str | None:
+    low = raw_banner.lower()
+    for hint, os_name in _SSH_OS_HINTS.items():
+        if re.search(rf"(?<![a-z]){re.escape(hint)}", low):
+            return os_name
+    return None
+
+
+def _ssh_distro_release(raw_banner: str) -> str | None:
+    low = raw_banner.lower().replace("openssh_", "")
+    return next((rel for key, rel in _SSH_DISTRO_RELEASES.items() if key in low), None)
 
 
 @register_processor("service_banner")
@@ -101,15 +112,24 @@ class BannerProcessor(Processor):
         cat_certainty = cat_entry[1] if cat_entry else 0.85
         platform = _SERVICE_PLATFORMS.get(service)
         vendor = self._resolve_vendor(software)
-        platform_version = version
+        # `version` is the service's own version (OpenSSH 9.6p1, MySQL
+        # 8.0.46), never the OS version.
+        platform_version = None
 
-        # SSH OS hints from the software string
-        if service == "ssh" and software:
-            sw_lower = software.lower()
-            for hint, os_name in _SSH_OS_HINTS.items():
-                if hint in sw_lower:
-                    platform = os_name
-                    break
+        # SSH OS hints from the full banner: `software` is only "OpenSSH";
+        # the distro comment ("Ubuntu-3ubuntu13.20") is in raw_banner.
+        raw_banner = (packet.get("raw_banner") or packet.get("banner")
+                      or software or "")
+        if service == "ssh" and raw_banner:
+            platform = _ssh_os_hint(raw_banner) or platform
+            platform_version = _ssh_distro_release(raw_banner)
+
+        # 902 "220 VMware Authentication Daemon": ESXi -- but VMware
+        # Workstation on a desktop runs the same daemon, so medium certainty
+        # lets the desktop's own OS evidence win there.
+        if service == "vmware_authd":
+            category, platform, cat_certainty = "hypervisor", "ESXi", 0.60
+            vendor = "VMware"
 
         evidence = [Evidence(
             source="passive_banner",
@@ -326,4 +346,6 @@ class BannerProcessor(Processor):
         for key, vendor_name in _SOFTWARE_VENDORS.items():
             if key in sw_lower:
                 return vendor_name
-        return software
+        # Unknown software is not a vendor (e.g. Fortinet's randomised SSH
+        # ident "HDYTJNP_Y"); it stays in raw["software"].
+        return None

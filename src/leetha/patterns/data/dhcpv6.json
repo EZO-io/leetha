@@ -19,10 +19,10 @@
       "confidence": 85
     },
     "23,24": {
-      "device_type": "workstation",
-      "os_family": "Linux",
+      "device_type": null,
+      "os_family": null,
       "manufacturer": null,
-      "confidence": 70
+      "confidence": 20
     },
     "17,23,24": {
       "device_type": "router",
@@ -41,6 +41,36 @@
       "os_family": "FortiOS",
       "manufacturer": "Fortinet",
       "confidence": 75
+    },
+    "23,24,103,144": {
+      "device_type": null,
+      "os_family": null,
+      "manufacturer": "Apple",
+      "confidence": 75
+    },
+    "23,24,103": {
+      "device_type": null,
+      "os_family": null,
+      "manufacturer": "Apple",
+      "confidence": 70
+    },
+    "82": {
+      "device_type": null,
+      "os_family": "Android",
+      "manufacturer": null,
+      "confidence": 70
+    },
+    "23,31,32,56,83,103": {
+      "device_type": null,
+      "os_family": "Linux",
+      "manufacturer": null,
+      "confidence": 60
+    },
+    "23,24,31,32,56,83": {
+      "device_type": null,
+      "os_family": "Linux",
+      "manufacturer": null,
+      "confidence": 60
     }
   },
   "enterprise_ids": {

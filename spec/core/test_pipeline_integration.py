@@ -63,7 +63,9 @@ class TestPipelineIntegration:
                          "version": "9.2p1", "server_port": 22}))
             verdict = await store.verdicts.find_by_addr("aa:bb:cc:dd:ee:ff")
             assert verdict is not None
-            assert verdict.vendor is not None
+            assert any(e.source == "passive_banner" for e in verdict.evidence_chain)
+            # OpenSSH is software, not the device's vendor.
+            assert verdict.vendor is None
             await store.close()
         self._run(_test())
 

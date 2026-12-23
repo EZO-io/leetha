@@ -343,6 +343,21 @@ _extract_os_from_satori_name = _os_family_from_satori
 # SignatureMatcher -- primary class
 # ===================================================================
 
+# IANA enterprise numbers used by OS DHCP clients (DUID-EN / vendor class):
+# they name the client software, not the device maker.
+_OS_SOFTWARE_ENTERPRISES = {311: "Windows", 43793: "Linux"}  # Microsoft, systemd
+
+# Windows NT kernel version -> marketing release.
+_WINDOWS_NT_RELEASES = {"10.0": "10/11", "6.3": "8.1", "6.2": "8", "6.1": "7", "6.0": "Vista"}
+
+# User-agent OS versions that browsers report regardless of the real one.
+_FROZEN_UA_VERSIONS: dict[str, frozenset[str]] = {
+    "macOS": frozenset({"10.15.7", "10.15"}),
+    "iOS": frozenset({"18.6"}),
+    "iPadOS": frozenset({"18.6"}),
+}
+
+
 class SignatureMatcher:
     """Correlate observed network artefacts with known device signatures.
 
@@ -492,6 +507,7 @@ class SignatureMatcher:
                             "registration_status": info.get("status"),
                             "registrant_raw": info.get("registrant_raw"),
                             "deregistered_date": info.get("deregistered_date"),
+                            "type_source": info.get("type_source"),
                         },
                     ))
                     break
@@ -535,10 +551,13 @@ class SignatureMatcher:
                     match_type="exact",
                     confidence=conf / 100.0 if conf > 1 else conf,
                     os_family=rec.get("os_family"),
-                    os_version=rec.get("os_version"),
+                    # p0f version labels are coarse ranges ("2.2.x-3.x",
+                    # "7 or 8"); keep the family only.
+                    os_version=None,
                     device_type=rec.get("device_type"),
                     raw_data={
                         "source_db": "p0f TCP/IP Fingerprints",
+                        "p0f_label": rec.get("os_version"),
                         "source_file": "~/.leetha/cache/p0f/p0f.fp",
                         "matched_key": f"TCP signature {sig[:40]}",
                         "signature": rec.get("signature"),
@@ -578,14 +597,14 @@ class SignatureMatcher:
                other.get("os_family") != best.get("os_family")
                for other_score, other in candidates[1:]):
             return None
-        same_family = [rec for _, rec in candidates
-                       if rec.get("os_family") == best.get("os_family")]
-        version = best.get("os_version") if len({r.get("os_version") for r in same_family}) == 1 else None
+        # p0f version labels are coarse ranges ("2.2.x-3.x", "7 or 8") and
+        # often years off; keep the family only, the label stays in raw_data.
         return FingerprintMatch(
             source="tcp", match_type="p0f", confidence=0.72,
-            os_family=best["os_family"], os_version=version,
+            os_family=best["os_family"], os_version=None,
             raw_data={"source_db": "p0f TCP/IP Fingerprints",
-                      "signature": best["signature"], "match_score": score},
+                      "signature": best["signature"], "match_score": score,
+                      "p0f_label": best.get("os_version")},
         )
 
     # ------------------------------------------------------------------
@@ -810,6 +829,7 @@ class SignatureMatcher:
                 ).strip()
 
             vendor = product = os_family = device_type = version = None
+            os_product = None
             for p in fp.get("params", []):
                 name = p.get("name", "")
                 val = resolved.get(name)
@@ -817,17 +837,23 @@ class SignatureMatcher:
                     val = _interpolate(val)
                 if not val:
                     continue
-                if name in ("service.vendor", "hw.vendor", "os.vendor") and not vendor:
+                # os.vendor is the OS maker (Google for any Android phone,
+                # Microsoft for any Windows PC), not the hardware vendor.
+                if name in ("service.vendor", "hw.vendor") and not vendor:
                     vendor = val
                 elif name in ("hw.product", "hw.model", "service.product") and not product:
                     product = val
-                elif name in ("os.product", "os.family") and not os_family:
+                elif name == "os.product" and not os_product:
+                    os_product = val
+                elif name == "os.family" and not os_family:
                     os_family = val
                 elif name == "hw.device" and not device_type:
                     device_type = val
                 elif name in ("service.version", "os.version", "hw.version") and not version:
                     version = val
 
+            # "Android" (os.product) is more specific than "Linux" (os.family).
+            os_family = os_product or os_family
             if vendor or product or os_family or device_type:
                 return FingerprintMatch(
                     source="recog",
@@ -1303,6 +1329,15 @@ class SignatureMatcher:
             return None
         if not org:
             return None
+        os_family = _OS_SOFTWARE_ENTERPRISES.get(int(eid)) if str(eid).isdigit() else None
+        if os_family:
+            # The DHCP client's software maker, not the hardware vendor.
+            return FingerprintMatch(
+                source="iana_enterprise", match_type="exact", confidence=0.60,
+                os_family=os_family,
+                raw_data={"enterprise_id": eid, "organization": org,
+                          "source_db": "IANA Private Enterprise Numbers"},
+            )
         return FingerprintMatch(
             source="iana_enterprise",
             match_type="exact",
@@ -1465,10 +1500,14 @@ class SignatureMatcher:
             res = _match_ssdp(server)
             if res:
                 conf = res["confidence"]
+                os_version = res.get("os_version")
+                if (res.get("os_family") or "").startswith("Windows") and os_version:
+                    # "Microsoft-Windows/10.0" is the NT kernel version.
+                    os_version = _WINDOWS_NT_RELEASES.get(os_version, os_version)
                 return FingerprintMatch(
                     source="ssdp", match_type="pattern",
                     confidence=conf / 100.0 if conf > 1 else conf,
-                    os_family=res.get("os_family"), os_version=res.get("os_version"),
+                    os_family=res.get("os_family"), os_version=os_version,
                     device_type=res.get("device_type"), manufacturer=res.get("manufacturer"),
                     raw_data={"server": server, "st": st},
                 )
@@ -1486,12 +1525,20 @@ class SignatureMatcher:
 
     # ------------------------------------------------------------------
 
-    def match_netbios(self, query_name: str, query_type: str = "llmnr", netbios_suffix: int | None = None) -> FingerprintMatch | None:
-        """Identify device from NetBIOS/LLMNR query patterns."""
+    def match_netbios(self, query_name: str, query_type: str = "llmnr",
+                      netbios_suffix: int | None = None,
+                      nbns_kind: str = "query") -> FingerprintMatch | None:
+        """Identify device from NetBIOS/LLMNR traffic.
+
+        A name suffix describes a service its *owner* registered, so the
+        suffix table only applies to the sender's own names; a host that
+        merely queries WORKGROUP<1D> or DOMAIN<1C> is not that service.
+        """
         from leetha.patterns.matching import match_netbios_suffix, match_llmnr_query
-        if query_type == "netbios" and netbios_suffix is not None:
+        if (query_type == "netbios" and netbios_suffix is not None
+                and nbns_kind in ("own_name", "node_status")):
             res = match_netbios_suffix(netbios_suffix)
-            if res:
+            if res and res.get("device_type"):
                 conf = res["confidence"]
                 return FingerprintMatch(
                     source="netbios", match_type="exact",
@@ -1703,18 +1750,22 @@ class SignatureMatcher:
         elif "iPhone" in ua_string:
             detected_os = "iOS"
             detected_dtype = "phone"
-            m = _re.search(r"iPhone OS ([\d_]+)", ua_string)
+            # Safari's Version/ token tracks the real release; the OS token
+            # is frozen at 18_6 from iOS 26 on.
+            m = (_re.search(r"Version/([\d.]+)", ua_string)
+                 or _re.search(r"iPhone OS ([\d_]+)", ua_string))
             if m:
                 detected_ver = m.group(1).replace("_", ".")
         elif "iPad" in ua_string:
             detected_os = "iPadOS"
             detected_dtype = "tablet"
-            m = _re.search(r"CPU OS ([\d_]+)", ua_string)
+            m = (_re.search(r"Version/([\d.]+)", ua_string)
+                 or _re.search(r"CPU OS ([\d_]+)", ua_string))
             if m:
                 detected_ver = m.group(1).replace("_", ".")
         elif "Macintosh" in ua_string or "Mac OS X" in ua_string:
             detected_os = "macOS"
-            m = _re.search(r"Mac OS X ([\d_]+)", ua_string)
+            m = _re.search(r"Mac OS X ([\d_.]+)", ua_string)  # Firefox uses dots
             if m:
                 detected_ver = m.group(1).replace("_", ".")
         elif "Windows NT" in ua_string:
@@ -1725,6 +1776,18 @@ class SignatureMatcher:
                 detected_ver = {"10.0": "10/11", "6.3": "8.1", "6.2": "8", "6.1": "7"}.get(nt, nt)
         elif "Linux" in ua_string:
             detected_os = "Linux"
+
+        # Browsers freeze these values whatever the real release is
+        # (Safari/Chrome/Firefox on macOS, Chrome's reduced Android UA).
+        if detected_ver in _FROZEN_UA_VERSIONS.get(detected_os, ()):
+            detected_ver = None
+        # A Mac browser cannot tell a MacBook from an iMac/Mac mini; the
+        # model record and hostname decide that, so claim no category.
+        if detected_os == "macOS":
+            detected_dtype = None
+        # Chrome's reduced UA: "Android 10; K" -- the "K" model token marks it.
+        if detected_os == "Android" and _re.search(r"Android 10; K[;)]", ua_string):
+            detected_ver = None
 
         # --- IoT / streaming / gaming devices ---
         # These override the generic OS detection above when specific

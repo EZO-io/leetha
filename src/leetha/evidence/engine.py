@@ -7,6 +7,7 @@ when independent sources agree on the same value.
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from datetime import datetime, timezone
 from leetha.evidence.models import Evidence, Verdict
@@ -23,6 +24,11 @@ _AGREEMENT_BONUS = {1: 1.0, 2: 1.1, 3: 1.2, 4: 1.25}
 _JUNK_VALUES = frozenset({"unknown", "unidentified", "n/a", ""})
 
 
+def _word_in(word: str, text: str) -> bool:
+    """Whole-word, case-insensitive match ("Intel" not in "Intelbras")."""
+    return re.search(rf"(?<![\w']){re.escape(word)}(?![\w'])", text, re.IGNORECASE) is not None
+
+
 def _is_multi_product_vendor(vendor: str | None) -> bool:
     """True for vendors that make many device classes (Samsung, LG, ...).
 
@@ -33,8 +39,151 @@ def _is_multi_product_vendor(vendor: str | None) -> bool:
     if not vendor:
         return False
     from leetha.fingerprint.evidence import _MULTI_PRODUCT_VENDORS
-    vl = vendor.lower()
-    return any(v.lower() in vl for v in _MULTI_PRODUCT_VENDORS)
+    return any(_word_in(v, vendor) for v in _MULTI_PRODUCT_VENDORS)
+
+
+# Vendors that make essentially one kind of device: the OUI feed's
+# vendor-wide type is trusted for them. NOT Apple: every Apple OUI is feed
+# type "Phone", Macs included.
+_SINGLE_PURPOSE_VENDORS = (
+    "Hikvision", "Dahua", "Axis", "Brother", "Epson", "Lexmark", "Kyocera",
+    "Ricoh", "Xerox", "Yealink", "Polycom", "Grandstream", "Sonos", "Roku",
+    "Ecobee", "Espressif", "Reolink", "Amcrest", "Vivotek",
+)
+
+
+def _feed_only(e: Evidence) -> bool:
+    """OUI evidence whose type is the feed's vendor-wide label."""
+    return e.source == "oui" and (e.raw or {}).get("type_source") == "feed_vendor"
+
+
+def _hostname_pattern_evidence(evidence: list[Evidence]) -> list[Evidence]:
+    """Run hostname patterns on names from every source.
+
+    The patterns used to run only on DHCP and NetBIOS names, so a name
+    proven over mDNS or LLDP (e.g. ``DESKTOP-7D9BEUQ`` via ``_dosvc``) was
+    never classified. Names a producer already matched are skipped, so a
+    DHCP name is not counted twice. The result is rebuilt on every compute
+    and marked ``derived`` so it is never persisted.
+    """
+    from leetha.evidence.hostname import is_valid_hostname
+    from leetha.patterns.matching import match_hostname
+    done = {(e.raw or {}).get("hostname") for e in evidence if e.source == "hostname"}
+    done |= {(e.raw or {}).get("query_name") for e in evidence
+             if e.source == "netbios" and e.method == "pattern"}
+    out: list[Evidence] = []
+    for name in sorted({e.hostname for e in evidence if e.hostname}):
+        if name in done or not is_valid_hostname(name):
+            continue
+        res = match_hostname(name)
+        if not res:
+            continue
+        conf = res.get("confidence", 50)
+        out.append(Evidence(
+            source="hostname", method="pattern",
+            certainty=conf / 100.0 if conf > 1 else conf,
+            category=res.get("device_type"), vendor=res.get("manufacturer"),
+            platform=res.get("os_family"), model=res.get("model"),
+            raw={"hostname": name, "derived": True},
+        ))
+    return out
+
+
+# Guest-NIC OUIs assigned by the hypervisor. Not the ESXi host OUIs
+# (00:05:69, 00:1C:14), which vendors.py maps to "hypervisor".
+_GUEST_VM_OUIS = {
+    "000C29": "VMware", "005056": "VMware",
+    "525400": "QEMU/KVM", "080027": "Oracle VirtualBox",
+    "001C42": "Parallels", "00163E": "Xen",
+}
+_HYPERV_OUI = "00155D"
+
+
+def _guest_vm_vendor(hw_addr: str, evidence: list[Evidence]) -> str | None:
+    """Hypervisor maker when the MAC is a guest VM NIC, else None.
+
+    ESXi vmkernel NICs and VMware Workstation host adapters (00:50:56:C0:..)
+    and the Hyper-V host's own vNIC share these OUIs, so nothing is claimed
+    when the evidence says host/server.
+    """
+    hexmac = (hw_addr or "").replace(":", "").replace("-", "").upper()
+    oui = hexmac[:6]
+    host_like = any(e.category in ("server", "hypervisor") for e in evidence)
+    if host_like:
+        return None
+    if oui in _GUEST_VM_OUIS and not hexmac.startswith("005056C0"):
+        return _GUEST_VM_OUIS[oui]
+    if oui == _HYPERV_OUI:
+        return "Microsoft Hyper-V"
+    return None
+
+
+# OS names and OS makers are not hardware vendors: "Android"/"Linux" come
+# from DHCP fingerprint DBs, "Microsoft" from every Windows fingerprint (DHCP
+# MSFT 5.0, SSDP, TCP stack) whatever the PC's maker is.
+_OS_NAME_VENDORS = frozenset({
+    "android", "linux", "windows", "ios", "macos", "unix", "chrome os",
+    "debian", "ubuntu", "canonical", "fedora", "red hat", "redhat", "centos",
+    "suse", "opensuse", "arch linux", "alpine", "gentoo", "freebsd", "openbsd",
+})
+
+
+# Wi-Fi / NIC module and ODM makers: their OUI names the network card, not
+# the device (an HP laptop with an Intel Wi-Fi card has an Intel OUI).
+_NIC_MODULE_VENDORS = (
+    "Intel", "AzureWave", "Liteon", "Lite-On", "Foxconn", "Hon Hai", "WNC",
+    "Wistron", "Realtek", "MediaTek", "Qualcomm", "Broadcom", "Murata",
+    "Universal Global Scientific", "Chicony", "Quanta", "Compal",
+)
+
+
+def _hardware_vendor_evidence(evidence: list[Evidence]) -> list[Evidence]:
+    """Evidence usable for the vendor field (hardware maker)."""
+    out = []
+    for e in evidence:
+        v = (e.vendor or "").strip()
+        if v:
+            if v.lower() in _OS_NAME_VENDORS:
+                continue
+            if (_word_in("Microsoft", v) and e.source != "oui"
+                    and e.category not in ("game_console",)
+                    and not (e.platform or "").lower().startswith("xbox")
+                    and "surface" not in (e.model or "").lower()):
+                continue
+        out.append(e)
+    return out
+
+
+def _is_windows(platform: str | None) -> bool:
+    return (platform or "").lower().startswith("windows")
+
+
+_APPLE_HOSTNAME_RULES = [
+    # macOS shortens "MacBook Pro"/"MacBook Air" to -MBP/-Air in DHCP names
+    # ("Saads-MBP", "Mehaks-Air", "SyedaHamnasAir", "7valss-Air-3").
+    (re.compile(r"macbook|(^|[-_ ])mb[pa]($|[-_ \d])|[-_ ]air(-?\d+)?$|(?-i:[a-z]Air)(-?\d+)?$", re.I),
+     ("laptop", "macOS")),
+    (re.compile(r"imac|mac[- ]?mini|mac[- ]?pro|mac[- ]?studio", re.I), ("workstation", "macOS")),
+    (re.compile(r"iphone", re.I), ("phone", "iOS")),
+    (re.compile(r"ipad", re.I), ("tablet", "iPadOS")),
+    (re.compile(r"(^|[-_ ])(apple[- ]?)?watch($|[-_ ])", re.I), ("wearable", "watchOS")),
+    (re.compile(r"homepod", re.I), ("smart_speaker", "audioOS")),
+    (re.compile(r"apple[- ]?tv", re.I), ("media_player", "tvOS")),
+]
+
+
+def _apple_from_hostname(name: str) -> tuple[str, str] | None:
+    """Category/platform from an Apple device's default-style hostname."""
+    return next((res for rx, res in _APPLE_HOSTNAME_RULES if rx.search(name)), None)
+
+
+def _norm_platform(p: str | None) -> str:
+    p = (p or "").lower().strip()
+    if p.startswith("linux") or p in ("ubuntu", "debian", "fedora", "centos", "rhel"):
+        return "linux"
+    if p == "macos" or p.startswith(("mac os", "os x", "macos")):
+        return "macos"
+    return p.split()[0] if p else ""
 
 
 def _source_family(source: str) -> str:
@@ -76,6 +225,10 @@ def _combined_score(per_source_best: dict[str, float]) -> float:
     return best * boost
 
 
+def _carries_field(e: Evidence) -> bool:
+    return any((e.category, e.vendor, e.platform, e.platform_version, e.model, e.hostname))
+
+
 def cap_evidence(
     evidence: list[Evidence],
     max_per_source: int = 3,
@@ -91,7 +244,10 @@ def cap_evidence(
 
     result = []
     for source, items in by_source.items():
-        items.sort(key=lambda e: e.certainty, reverse=True)
+        # Items that carry a field rank above field-less ones: a processor's
+        # raw observation (e.g. a DHCPv6 DUID) must not push a same-source
+        # lookup match (e.g. ORO -> Linux) out of the per-source cap.
+        items.sort(key=lambda e: (_carries_field(e), e.certainty), reverse=True)
         result.extend(items[:max_per_source])
 
     result.sort(key=lambda e: e.observed_at, reverse=True)
@@ -110,18 +266,44 @@ class VerdictEngine:
         3. Boost when multiple independent sources agree
         4. Pick the winner
         """
-        evidence = cap_evidence(evidence)
+        # Derived evidence is rebuilt here on every compute and never stored
+        # (the pipeline writes evidence_chain back to its buffer).
+        base_evidence = cap_evidence(
+            [e for e in evidence if not (e.raw or {}).get("derived")])
 
-        if not evidence:
+        if not base_evidence:
             return Verdict(hw_addr=hw_addr, certainty=0)
+
+        evidence = base_evidence + _hostname_pattern_evidence(base_evidence)
 
         # Vendor first: it decides whether to trust the OUI device-type as a
         # category signal. For multi-product vendors (Samsung/LG/...) the OUI
         # category is an unreliable hint and must yield to behavioural
         # evidence (SSDP/mDNS), so demote it for the category fusion only.
-        vendor = self._fuse_field(evidence, "vendor")
-        cat_demote = {"oui": 0.4} if _is_multi_product_vendor(vendor[0]) else None
-        category = self._fuse_field(evidence, "category", demote=cat_demote)
+        vendor_evidence = _hardware_vendor_evidence(evidence)
+        # Any other source naming the maker beats a NIC-module OUI; the OUI
+        # still wins when it is the only vendor evidence.
+        nic_oui = {e.vendor for e in vendor_evidence if e.source == "oui" and e.vendor
+                   and any(_word_in(v, e.vendor) for v in _NIC_MODULE_VENDORS)}
+        vendor = self._fuse_field(vendor_evidence, "vendor",
+                                  demote_values={v: 0.5 for v in nic_oui})
+        # A guest-VM MAC is proof of a VM made by that hypervisor, whatever
+        # the guest OS reports about itself.
+        vm_vendor = _guest_vm_vendor(hw_addr, evidence)
+        if vm_vendor:
+            vendor = (vm_vendor, 1.0)
+        cat_demote = ({"oui": 0.4} if _is_multi_product_vendor(vendor[0]) and not vm_vendor
+                      else None)
+        # The OUI feed labels every OUI of a vendor with one type (all HP
+        # Inc. = Printer, all WNC = Automotive). Keep that label only when
+        # another source names the same category or the vendor makes one
+        # kind of device; otherwise it is no evidence about this device.
+        cat_evidence = evidence
+        if not any(_word_in(v, vendor[0] or "") for v in _SINGLE_PURPOSE_VENDORS):
+            others = {e.category for e in evidence if e.category and not _feed_only(e)}
+            cat_evidence = [e for e in evidence
+                            if not (_feed_only(e) and e.category not in others)]
+        category = self._fuse_field(cat_evidence, "category", demote=cat_demote)
         platform = self._fuse_field(evidence, "platform")
         platform_version = self._fuse_field(evidence, "platform_version")
         # The OUI "model" is a vendor-level placeholder ("HPE Server"), not
@@ -152,6 +334,11 @@ class VerdictEngine:
         if chosen_platform is None and vendor[0] is not None:
             from leetha.fingerprint.evidence import _guess_os_from_vendor
             chosen_platform = _guess_os_from_vendor(vendor[0], category[0])
+        # The weak NetBIOS/LLMNR "Windows" hint on Apple hardware: among Apple
+        # devices only Macs speak NetBIOS (Samba file sharing), so it means macOS.
+        if (_is_windows(chosen_platform) and vendor[0] and _word_in("Apple", vendor[0])
+                and all(e.source == "netbios" for e in evidence if _is_windows(e.platform))):
+            chosen_platform = "macOS"
 
         # Validate and clean hostname
         chosen_hostname = hostname[0]
@@ -202,32 +389,42 @@ class VerdictEngine:
         if chosen_category is None and vendor[0] is not None:
             from leetha.fingerprint.evidence import _guess_device_type_from_vendor
             chosen_category = _guess_device_type_from_vendor(vendor[0])
+        # A Windows client OS proven by a real fingerprint (TCP stack, DHCP,
+        # SSDP, hostname -- not the weak NetBIOS hint) is a PC. Windows Server
+        # reports itself as such, and VMs are handled below.
+        if (chosen_category is None and _is_windows(chosen_platform)
+                and "server" not in (chosen_platform or "").lower()
+                and any(_is_windows(e.platform) and e.source != "netbios" for e in evidence)):
+            chosen_category = "workstation"
 
-        if chosen_hostname and vendor[0] == "Apple":
-            hn_lower = chosen_hostname.lower()
-            if "macbook" in hn_lower:
-                chosen_category = "laptop"
-                chosen_platform = "macOS"
-            elif "imac" in hn_lower or "mac mini" in hn_lower or "mac pro" in hn_lower or "mac studio" in hn_lower:
-                chosen_category = "workstation"
-                chosen_platform = "macOS"
-            elif "iphone" in hn_lower:
-                chosen_category = "phone"
-                chosen_platform = "iOS"
-            elif "ipad" in hn_lower:
-                chosen_category = "tablet"
-                chosen_platform = "iPadOS"
+        if chosen_hostname and vendor[0] and _word_in("Apple", vendor[0]):
+            hit = _apple_from_hostname(chosen_hostname)
+            if hit:
+                chosen_category, chosen_platform = hit
+
+        if vm_vendor:
+            chosen_category = "virtual_machine"
+
+        # A version is only kept when a source that gave it also named the
+        # final platform (after the Apple and vendor fallbacks above).
+        chosen_version = platform_version[0]
+        if chosen_version:
+            if not chosen_platform or not any(
+                    e.platform_version == chosen_version
+                    and _norm_platform(e.platform) == _norm_platform(chosen_platform)
+                    for e in evidence):
+                chosen_version = None
 
         return Verdict(
             hw_addr=hw_addr,
             category=chosen_category,
             vendor=vendor[0],
             platform=chosen_platform,
-            platform_version=platform_version[0],
+            platform_version=chosen_version,
             model=model[0],
             hostname=chosen_hostname,
             certainty=overall,
-            evidence_chain=list(evidence),
+            evidence_chain=list(base_evidence),
             computed_at=datetime.now(timezone.utc),
         )
 
@@ -240,7 +437,9 @@ class VerdictEngine:
         return self.compute(existing.hw_addr, all_evidence)
 
     def _fuse_field(self, evidence: list[Evidence], field: str,
-                    demote: dict[str, float] | None = None) -> tuple[str | None, float]:
+                    demote: dict[str, float] | None = None,
+                    demote_values: dict[str, float] | None = None,
+                    ) -> tuple[str | None, float]:
         """Fuse a single field from all evidence, returning (value, score).
 
         Each value is scored by its best (highest-weight) source times a
@@ -263,6 +462,8 @@ class VerdictEngine:
                 e.source.rsplit("_", 1)[0] if "_" in e.source else e.source, 0.5)
             if demote:
                 weight *= demote.get(e.source, 1.0)
+            if demote_values and e.source == "oui":
+                weight *= demote_values.get(value, 1.0)
             score = e.certainty * weight
 
             ss = per_source.setdefault(value, {})

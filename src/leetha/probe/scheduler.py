@@ -128,7 +128,10 @@ class ProbeScheduler:
             device_type=result.metadata.get("device_type"),
             manufacturer=result.metadata.get("vendor") or result.metadata.get("manufacturer"),
             os_family=result.metadata.get("os_hint") or result.metadata.get("os_family"),
-            os_version=result.version,
+            # result.version is the probed *service's* version (SSH, MySQL,
+            # ...), not the OS; plugins that know the OS release set
+            # metadata["os_version"]. The service version stays in raw_data.
+            os_version=result.metadata.get("os_version"),
             raw_data={
                 "service": result.service,
                 "version": result.version,

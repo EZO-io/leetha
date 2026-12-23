@@ -143,6 +143,117 @@ def parse_ssdp(packet) -> CapturedPacket | None:
     )
 
 
+_NB_OWN_NAME_OPCODES = frozenset({5, 8, 9, 15})  # registration, refresh (8/9), multi-homed reg.
+_NB_TYPE_NB = 0x20
+_NB_TYPE_NBSTAT = 0x21
+
+
+def _nb_decode(encoded: bytes) -> tuple[str, int] | None:
+    """First-level NetBIOS name decode.
+
+    Returns ``(name, suffix)``, or None for names that can never be a
+    hostname: invalid encodings, ``*`` (node-status wildcard) and names with
+    control bytes such as ``\\x01\\x02__MSBROWSE__\\x02``.
+    """
+    if len(encoded) != 32 or any(b < 0x41 or b > 0x50 for b in encoded):
+        return None
+    chars = [((encoded[j] - 0x41) << 4) | (encoded[j + 1] - 0x41) for j in range(0, 32, 2)]
+    raw = bytes(chars[:15]).rstrip(b" ")
+    if not raw or raw == b"*" or any(b < 0x21 or b > 0x7E for b in raw):
+        return None
+    return raw.decode("ascii"), chars[15]
+
+
+def _nb_flags_offset(payload: bytes, is_response: bool, opcode: int) -> int | None:
+    """Offset of NB_FLAGS in the record that carries the owner's flags."""
+    if is_response:
+        # Answer RR: name(34) type(2) class(2) ttl(4) rdlength(2) -> rdata.
+        return 12 + 34 + 2 + 2 + 4 + 2
+    if opcode in _NB_OWN_NAME_OPCODES and len(payload) > 50:
+        # Additional RR after the question (12 + 34 + 4 = 50). Its name is a
+        # 0xC00C compression pointer (2 bytes) or a full encoded name (34).
+        name_len = 2 if payload[50] & 0xC0 == 0xC0 else 34
+        return 50 + name_len + 2 + 2 + 4 + 2
+    return None
+
+
+def _parse_node_status(payload: bytes) -> list[dict]:
+    """NBSTAT answer rdata: num_names(1) then 18 bytes per name."""
+    out: list[dict] = []
+    if len(payload) < 57:
+        return out
+    count, off = payload[56], 57
+    for _ in range(count):
+        if off + 18 > len(payload):
+            break
+        raw = payload[off:off + 15].rstrip(b" \x00")
+        suffix = payload[off + 15]
+        group = bool(int.from_bytes(payload[off + 16:off + 18], "big") & 0x8000)
+        if raw and all(0x21 <= b <= 0x7E for b in raw):
+            out.append({"name": raw.decode("ascii"), "suffix": suffix, "group": group})
+        off += 18
+    return out
+
+
+def parse_nbns(payload: bytes, src_ip: str) -> dict | None:
+    """Parse an NBNS packet and classify whose name it carries.
+
+    ``nbns_kind`` is one of:
+
+    * ``own_name``: the sender claims the name (registration, refresh, or a
+      positive name-query response whose address is the sender's own);
+    * ``node_status``: an NBSTAT response; ``query_name`` is the sender's
+      unique workstation/server name from its name table;
+    * ``group``: a group name (workgroup/domain), never a hostname;
+    * ``query``: anything else -- the name belongs to someone else.
+    """
+    if len(payload) < 50 or payload[12] != 0x20:
+        return None
+    flags = int.from_bytes(payload[2:4], "big")
+    is_response = bool(flags & 0x8000)
+    opcode = (flags >> 11) & 0x0F
+    rcode = flags & 0x0F
+    ancount = int.from_bytes(payload[6:8], "big")
+    arcount = int.from_bytes(payload[10:12], "big")
+    rr_type = int.from_bytes(payload[46:48], "big")
+    decoded = _nb_decode(payload[13:45])
+
+    fields: dict = {"query_type": "netbios", "nbns_kind": "query"}
+    if decoded:
+        fields["query_name"], fields["netbios_suffix"] = decoded
+
+    if is_response and rcode == 0 and ancount and rr_type == _NB_TYPE_NBSTAT:
+        names = _parse_node_status(payload)
+        own = next((n for n in names
+                    if not n["group"] and n["suffix"] in (0x00, 0x20)), None)
+        fields["nbns_kind"] = "node_status"
+        fields["node_names"] = names
+        fields.pop("query_name", None)
+        fields.pop("netbios_suffix", None)
+        if own:
+            fields["query_name"], fields["netbios_suffix"] = own["name"], own["suffix"]
+        return fields
+
+    if not decoded:
+        return fields  # a NetBIOS speaker, but no usable name
+
+    off = _nb_flags_offset(payload, is_response, opcode)
+    owner_ok = (
+        (is_response and rcode == 0 and ancount and rr_type == _NB_TYPE_NB)
+        or (not is_response and opcode in _NB_OWN_NAME_OPCODES and arcount)
+    )
+    if owner_ok and off is not None and len(payload) >= off + 6:
+        group = bool(int.from_bytes(payload[off:off + 2], "big") & 0x8000)
+        addr = ".".join(str(b) for b in payload[off + 2:off + 6])
+        if group:
+            fields["nbns_kind"] = "group"
+        elif addr == src_ip:
+            # A WINS server answers for other hosts: only the sender's own
+            # address proves ownership.
+            fields["nbns_kind"] = "own_name"
+    return fields
+
+
 def parse_llmnr_netbios(packet) -> CapturedPacket | None:
     """Extract LLMNR (UDP 5355) or NetBIOS Name Service (UDP 137) data."""
     try:
@@ -153,57 +264,48 @@ def parse_llmnr_netbios(packet) -> CapturedPacket | None:
         return None
     udp = packet[UDP]
     ip = packet[IP]
+    raw_bytes = bytes(packet) if hasattr(packet, '__bytes__') else None
     if udp.dport == 5355 or udp.sport == 5355:
         try:
-            from scapy.layers.dns import DNS
+            # scapy's LLMNR classes do not subclass DNS, so haslayer(DNS) is
+            # False for LLMNR; and haslayer(LLMNRQuery) is False for responses.
+            from scapy.layers.llmnr import LLMNRQuery, LLMNRResponse
         except ImportError:
             return None
-        if not packet.haslayer(DNS):
+        msg = packet.getlayer(LLMNRResponse) or packet.getlayer(LLMNRQuery)
+        if msg is None:
             return None
-        dns = packet[DNS]
+        # A query is the name being looked up, not the sender's own name.
+        # Only a response (QR=1) with an answer is the sender claiming it.
+        if not getattr(msg, "qr", 0) or not getattr(msg, "an", None):
+            return CapturedPacket(
+                protocol="netbios", hw_addr=packet.src, ip_addr=ip.src, target_ip=ip.dst,
+                fields={"query_type": "llmnr", "nbns_kind": "query"}, raw=raw_bytes,
+            )
         query_name = None
-        if dns.qd:
-            try:
-                qname = dns.qd[0].qname
-                query_name = qname.decode().rstrip(".") if isinstance(qname, bytes) else str(qname).rstrip(".")
-            except (AttributeError, UnicodeDecodeError):
-                pass
+        try:
+            rrname = msg.an[0].rrname
+            query_name = (rrname.decode() if isinstance(rrname, bytes) else str(rrname)).rstrip(".")
+        except (AttributeError, IndexError, UnicodeDecodeError):
+            pass
         if not query_name:
             return None
         return CapturedPacket(
             protocol="netbios", hw_addr=packet.src, ip_addr=ip.src, target_ip=ip.dst,
-            fields={"query_name": query_name, "query_type": "llmnr"},
-            raw=bytes(packet) if hasattr(packet, '__bytes__') else None,
+            fields={"query_name": query_name, "query_type": "llmnr", "nbns_kind": "own_name"},
+            raw=raw_bytes,
         )
     elif udp.dport == 137 or udp.sport == 137:
         try:
             payload = bytes(udp.payload)
         except Exception:
             return None
-        if len(payload) < 12:
+        fields = parse_nbns(payload, src_ip=ip.src)
+        if fields is None:
             return None
-        query_name = None
-        netbios_suffix = None
-        try:
-            name_start = 12 + 1
-            if name_start + 32 <= len(payload):
-                encoded = payload[name_start:name_start + 32]
-                decoded_chars = []
-                for j in range(0, 32, 2):
-                    ch = ((encoded[j] - 0x41) << 4) | (encoded[j + 1] - 0x41)
-                    decoded_chars.append(ch)
-                netbios_suffix = decoded_chars[-1]
-                query_name = bytes(decoded_chars[:15]).decode("ascii", errors="ignore").rstrip()
-        except (IndexError, ValueError):
-            pass
-        if not query_name:
-            return None
-        fields = {"query_name": query_name, "query_type": "netbios"}
-        if netbios_suffix is not None:
-            fields["netbios_suffix"] = netbios_suffix
         return CapturedPacket(
             protocol="netbios", hw_addr=packet.src, ip_addr=ip.src, target_ip=ip.dst,
-            fields=fields, raw=bytes(packet) if hasattr(packet, '__bytes__') else None,
+            fields=fields, raw=raw_bytes,
         )
     return None
 

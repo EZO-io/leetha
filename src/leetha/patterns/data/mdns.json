@@ -205,7 +205,7 @@
       "certainty": 75
     },
     "_spotify-connect._tcp": {
-      "category": "media_device",
+      "category": null,
       "vendor": null,
       "platform": null,
       "certainty": 30

@@ -40,6 +40,9 @@ _MACHINE_AT_RE = re.compile(
     r"^(?:[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{12})@", re.IGNORECASE)
 _ADB_RE = re.compile(r"^adb-[0-9a-z]{6,}-", re.IGNORECASE)
 
+# Workgroup / browse names that leak in from NetBIOS; never a device name.
+_NEVER_HOSTNAMES = frozenset({"workgroup", "mshome", "__msbrowse__", "*"})
+
 
 def _is_hex_segment(s: str) -> bool:
     """Return True if *s* is a non-empty string of hex digits."""
@@ -56,6 +59,10 @@ def is_valid_hostname(name: str | None) -> bool:
         return False
     name = name.strip()
     if not name:
+        return False
+    if any(ord(c) < 0x20 for c in name):
+        return False
+    if name.lower() in _NEVER_HOSTNAMES:
         return False
 
     # --- mDNS / DNS-SD service labels are not hostnames ---------------------
