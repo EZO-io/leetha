@@ -36,6 +36,11 @@ _TLDS = frozenset({
 })
 
 
+_MACHINE_AT_RE = re.compile(
+    r"^(?:[0-9a-f]{2}(?::[0-9a-f]{2}){5}|[0-9a-f]{12})@", re.IGNORECASE)
+_ADB_RE = re.compile(r"^adb-[0-9a-z]{6,}-", re.IGNORECASE)
+
+
 def _is_hex_segment(s: str) -> bool:
     """Return True if *s* is a non-empty string of hex digits."""
     return bool(s) and all(c in "0123456789abcdefABCDEF" for c in s)
@@ -61,6 +66,14 @@ def is_valid_hostname(name: str | None) -> bool:
     # and must never be shown as a device hostname.
     low = name.lower()
     if name.startswith("_") or "._tcp" in low or "._udp" in low or "_dns-sd" in low:
+        return False
+
+    # --- Machine-generated mDNS instance names -------------------------------
+    # "<mac>@fe80::...-supportsRP-26" (Apple device sync), "adb-<serial>-x1y2"
+    # (Android wireless debugging). Never a host name.
+    if "@" in name and _MACHINE_AT_RE.match(name):
+        return False
+    if "fe80::" in low or "-supportsrp-" in low or _ADB_RE.match(name):
         return False
 
     # --- IPv4 / IPv6 ---------------------------------------------------------

@@ -2938,6 +2938,13 @@ async def api_topology():
                     continue
                 try:
                     svc_data = _json.loads(raw) if isinstance(raw, str) else raw
+                    owned = svc_data.get("owned_services")
+                    if isinstance(owned, list):
+                        # Only services the device itself advertises --
+                        # browsing a service says nothing about its type.
+                        for svc_name in owned:
+                            device_mdns_services.setdefault(dev_mac, []).append(svc_name)
+                        continue
                     svc_name = svc_data.get("service") or svc_data.get("name") or svc_data.get("service_type")
                     if svc_name:
                         device_mdns_services.setdefault(dev_mac, []).append(svc_name)

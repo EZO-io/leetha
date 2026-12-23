@@ -48,7 +48,17 @@ def _source_family(source: str) -> str:
     """
     if source.startswith("satori") or source.startswith("huginn"):
         return "fingerprint_db"
+    # Every mDNS source reads the same packet (often the same TXT record),
+    # so they are one family, not independent corroboration.
+    if source == "mdns" or source.startswith("mdns_"):
+        return "mdns"
     return source
+
+
+def _proven_mdns(e: Evidence) -> bool:
+    """mDNS evidence whose ownership was proven (address / embedded MAC / probe)."""
+    att = (e.raw or {}).get("attribution") if isinstance(e.raw, dict) else None
+    return bool(att) and att.get("path") in ("self_proven", "self_embedded")
 
 
 def _combined_score(per_source_best: dict[str, float]) -> float:
@@ -361,7 +371,7 @@ class VerdictEngine:
             if e.source.startswith("mdns"):
                 if e.vendor and e.vendor != resolved_vendor:
                     continue
-                if not e.vendor:
+                if not e.vendor and not _proven_mdns(e):
                     continue  # mDNS hostname with no vendor — suspect
 
             hn = e.hostname

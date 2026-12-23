@@ -148,6 +148,7 @@ class PacketCapture:
         self._banner_dedup = TTLDedup(max_entries=50_000, ttl_seconds=300.0)
         self._unclassified_dedup = TTLDedup(max_entries=50_000, ttl_seconds=60.0)
         self._dns_dedup = TTLDedup(max_entries=50_000, ttl_seconds=60.0)
+        self._mdns_dedup = TTLDedup(max_entries=50_000, ttl_seconds=60.0)
 
         # registered interfaces keyed by device name
         self.interfaces: dict[str, InterfaceConfig] = {}
@@ -364,8 +365,9 @@ class PacketCapture:
             if self._ip_observed_dedup.seen(result.hw_addr, dst_port):
                 return
 
-        # Stamp with originating interface
+        # Stamp with originating interface and the frame's capture time
         result.interface = dev_name
+        stamp_frame_time(result, frame)
 
         self._enqueue(result)
         self._packet_buffer.append(bytes(frame))
@@ -455,6 +457,12 @@ class PacketCapture:
         """
         if self._output is None:
             return
+        if item.protocol == "mdns":
+            msg = getattr(item, "mdns", None)
+            if msg is not None and self._mdns_dedup.seen(
+                (item.hw_addr or "").lower(), item.interface or "", msg.digest(),
+            ):
+                return
         if item.protocol in ("dns", "dns_answer"):
             if self._dns_dedup.seen(
                 item.hw_addr, item.protocol, item.fields.get("query_name"),
@@ -469,6 +477,17 @@ class PacketCapture:
             self._output.put_nowait(item)
         except Full:
             self.dropped_packets += 1
+
+
+def stamp_frame_time(packet, frame) -> None:
+    """Set ``captured_at`` from the frame's own timestamp (pcap or live)."""
+    try:
+        ts = float(getattr(frame, "time", 0) or 0)
+        if ts > 0:
+            from datetime import datetime as _dt
+            packet.captured_at = _dt.fromtimestamp(ts)
+    except Exception:
+        pass
 
 
 # Backward-compatible alias so ``from leetha.capture.engine import CaptureEngine``

@@ -97,6 +97,7 @@ _TRUST_INFRASTRUCTURE = {
     "ssdp_upnp": 0.65,
     "mdns_service_map": 0.70,
     "mdns_srv": 0.85,
+    "mdns_android_host": 0.70,
 }
 
 _TRUST_IOT_SCADA = {
@@ -142,6 +143,10 @@ _TRUST_NEW_PROTOCOLS = {
     "upnp": 0.55,
     "apple_model": 0.90,
     "mdns_apple_model": 0.90,
+    # Sender behaviour (what it browses) -- weak, never decides alone
+    "mdns_browse": 0.40,
+    # Host name claimed in an mDNS probe (tentative until announced)
+    "mdns_probe": 0.75,
     "manual": 0.99,
 }
 

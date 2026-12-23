@@ -86,6 +86,26 @@ class Pipeline:
         self._rule_instances: list = []
         self._running = False
 
+        # mDNS record attribution (leetha.mdns). Re-keyed evidence marks its
+        # owner dirty; verdicts for dirty owners are recomputed at most once
+        # per _MDNS_FLUSH_INTERVAL of packet time, on an idle queue, and at
+        # the end of an import.
+        from leetha.mdns.attributor import MdnsAttributor
+        self._mdns = MdnsAttributor(
+            store, lookup=self._lookup,
+            is_gateway=lambda mac: mac in self._gateway_macs,
+            oui_vendor=lambda mac: self._oui_vendors.get(mac),
+            has_apple_model=lambda mac: any(
+                e.source == "mdns_apple_model" and e.model
+                for e in self._evidence_buffer.get(mac, ())),
+        )
+        self._mdns_dirty: dict[str, str] = {}       # owner MAC -> link
+        self._mdns_last_flush: float | None = None
+        self._mdns_last_stats: float | None = None
+        self._mdns_flushed: list = []               # (mac, verdict) for UI push
+        self._mdns_reattr_finding: dict[str, float] = {}
+        self._warm_checked: set[str] = set()
+
         # Instantiate all registered processors
         for proto, cls in get_all_processors().items():
             if cls not in [type(p) for p in self._processor_instances.values()]:
@@ -108,8 +128,13 @@ class Pipeline:
     _FORWARDED_EVIDENCE_SOURCES = frozenset((
         "mdns_service", "mdns_exclusive", "mdns",
         "mdns_txt", "mdns_name", "mdns_srv", "mdns_apple_model",
+        "mdns_browse", "mdns_probe",
         "dns_answer",
     ))
+    _MDNS_FLUSH_INTERVAL = 30.0
+    _MDNS_STATS_INTERVAL = 600.0
+    # Rules that must not fire on a change caused only by re-keyed records
+    _REKEY_EXEMPT_RULES = frozenset({"IdentityShiftRule", "BehavioralDriftRule"})
     _HOST_IDENTITY_PROTOCOLS = frozenset((
         "tcp_syn", "tls", "http_useragent", "service_banner", "ip_observed",
     ))
@@ -180,6 +205,8 @@ class Pipeline:
             self._oui_checked.discard(mac)
             self._gateway_ips.pop(mac, None)
             self._gateway_macs.discard(mac)
+            self._warm_checked.discard(mac)
+            self._mdns.forget_mac(mac)
         logger.info("Evicted %d stale MACs from pipeline cache (%d remaining)",
                      len(evict), len(self._evidence_buffer))
 
@@ -238,6 +265,23 @@ class Pipeline:
 
     async def process(self, packet: CapturedPacket) -> None:
         """Process a single captured packet through the full pipeline."""
+        await self._process(packet)
+        if self._mdns_dirty:
+            t = self._packet_time(packet)
+            if self._mdns_last_flush is None:
+                self._mdns_last_flush = t
+            elif t - self._mdns_last_flush >= self._MDNS_FLUSH_INTERVAL:
+                await self.flush_mdns()
+
+    @staticmethod
+    def _packet_time(packet) -> float:
+        import time as _time
+        try:
+            return packet.captured_at.timestamp()
+        except Exception:
+            return _time.time()
+
+    async def _process(self, packet: CapturedPacket) -> None:
         # Reject packets with invalid MAC addresses (e.g. TUN interfaces
         # where scapy returns the IP as packet.src instead of a MAC)
         if not _is_valid_mac(packet.hw_addr):
@@ -365,6 +409,31 @@ class Pipeline:
         if protocol == "arp" and hw_addr in self._gateway_macs and packet.ip_addr:
             self._gateway_ips[hw_addr].add(packet.ip_addr)
 
+        # mDNS attribution: each record goes to the device it describes.
+        # Other packets feed the address book (ARP / DHCP ACK) and can
+        # release parked records.
+        mdns_result = None
+        try:
+            analysis = getattr(packet, "mdns_analysis", None)
+            if protocol == "mdns" and analysis is not None:
+                mdns_result = await self._mdns.attribute(packet, analysis)
+                packet.fields["ownership"] = dict(mdns_result.ownership)
+                packet.fields["attributed_count"] = sum(
+                    1 for _owner, _ev in mdns_result.foreign)
+            else:
+                mdns_result = await self._mdns.observe(packet)
+        except Exception:
+            logger.debug("mDNS attribution failed", exc_info=True)
+            mdns_result = None
+        if mdns_result is not None:
+            evidence_list.extend(mdns_result.sender_evidence)
+            for owner, evs in mdns_result.foreign:
+                if owner == hw_addr.lower():
+                    # A parked record released by this packet's own proof
+                    evidence_list.extend(evs)
+                else:
+                    await self._queue_rekeyed(owner, evs, packet)
+
         # Protocol-specific fingerprint lookups (once per protocol per MAC)
         forwarded_identity = self._is_forwarded_identity(packet)
         lookup_key = (protocol, self._lookup_signature(protocol, packet.fields))
@@ -409,6 +478,10 @@ class Pipeline:
         if ref_vendor:
             for ev in evidence_list:
                 if ev.source not in self._FORWARDED_EVIDENCE_SOURCES:
+                    continue
+                # Ownership proven from the packet itself (A = source IP,
+                # embedded MAC, probe) -- not forwarded, keep as is.
+                if self._mdns_proven(ev):
                     continue
 
                 def _vendors_match(a: str | None, b: str) -> bool:
@@ -542,6 +615,9 @@ class Pipeline:
                     and not is_randomized_mac(client_id)):
                 real_mac = client_id
 
+        if real_mac is None and mac_random:
+            real_mac = self._mdns.real_hw_for(packet.interface or "", hw_addr.lower())
+
         # Preserve existing disposition so we don't reset "known" back to "new"
         # Auto-tag local device MACs as "self"
         is_new_host = False
@@ -580,7 +656,15 @@ class Pipeline:
         if not evidence_list:
             return
 
-        # 5. Accumulate evidence and compute verdict
+        # 5. Accumulate evidence and compute verdict. Seed the buffer from
+        # the stored verdict first so a restart (or LRU eviction) doesn't
+        # reset the device to whatever this one packet says.
+        await self._warm_load(hw_addr)
+        if mdns_result is not None and mdns_result.remove_probe:
+            lost = mdns_result.remove_probe.lower()
+            self._evidence_buffer[hw_addr] = [
+                e for e in self._evidence_buffer[hw_addr]
+                if not (e.source == "mdns_probe" and (e.hostname or "").lower() == lost)]
         self._evidence_buffer[hw_addr].extend(evidence_list)
         verdict = self.verdict_engine.compute(hw_addr, self._evidence_buffer[hw_addr])
         # Write capped evidence back to prevent unbounded growth
@@ -621,6 +705,150 @@ class Pipeline:
                 await self._on_verdict(hw_addr, verdict, packet)
             except Exception:
                 logger.debug("Verdict callback failed", exc_info=True)
+
+    # ------------------------------------------------------------------
+    # mDNS re-keying support
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _mdns_proven(ev: Evidence) -> bool:
+        att = (ev.raw or {}).get("attribution") if isinstance(ev.raw, dict) else None
+        return bool(att) and att.get("path") in ("self_proven", "self_embedded")
+
+    @staticmethod
+    def _is_rekeyed(ev: Evidence) -> bool:
+        att = (ev.raw or {}).get("attribution") if isinstance(ev.raw, dict) else None
+        return bool(att) and str(att.get("path", "")).startswith("rekey_")
+
+    async def _warm_load(self, hw_addr: str) -> None:
+        """Seed an empty evidence buffer from the stored verdict (once per MAC)."""
+        if hw_addr in self._warm_checked:
+            return
+        self._warm_checked.add(hw_addr)
+        try:
+            stored = await self.store.verdicts.find_by_addr(hw_addr)
+        except Exception:
+            return
+        chain = getattr(stored, "evidence_chain", None)
+        if not isinstance(chain, list) or not chain:
+            return
+        chain = [e for e in chain if isinstance(e, Evidence)]
+        if not chain:
+            return
+        current = self._evidence_buffer.get(hw_addr) or []
+        self._evidence_buffer[hw_addr] = chain + list(current)
+
+    def _owner_oui_vendor(self, mac: str) -> str | None:
+        vendor = self._oui_vendors.get(mac)
+        if vendor or mac in self._oui_checked:
+            return vendor
+        try:
+            hit = next((m for m in self._lookup.match_mac(mac) if m.source == "oui"), None)
+        except Exception:
+            hit = None
+        if hit and hit.manufacturer:
+            self._oui_vendors[mac] = hit.manufacturer
+            return hit.manufacturer
+        return None
+
+    async def _queue_rekeyed(self, owner: str, evidence: list[Evidence],
+                             packet: CapturedPacket) -> None:
+        """Merge re-keyed evidence into *owner*'s buffer; recompute later."""
+        if not evidence or not _is_valid_mac(owner):
+            return
+        from leetha.fingerprint.mac_intel import is_randomized_mac
+        oui_vendor = None if is_randomized_mac(owner) else self._owner_oui_vendor(owner)
+        if oui_vendor:
+            ov = oui_vendor.lower()
+            for ev in evidence:
+                if ev.vendor and not (ev.vendor.lower() in ov or ov in ev.vendor.lower()):
+                    # OUI safety net: a VMware NIC is not an Apple device.
+                    ev.certainty = min(ev.certainty, 0.30)
+                    ev.category = None
+        await self._warm_load(owner)
+        self._evidence_buffer[owner].extend(evidence)
+        self._mdns_dirty[owner] = packet.interface or ""
+        import time as _time
+        self._last_seen.setdefault(owner, _time.monotonic())
+
+    def take_flushed(self) -> list:
+        """(mac, verdict) pairs recomputed by the last flushes, for UI push."""
+        out, self._mdns_flushed = self._mdns_flushed, []
+        return out
+
+    async def flush_mdns(self, force: bool = False) -> list:
+        """Recompute verdicts for owners that received re-keyed evidence."""
+        import time as _time
+        dirty, self._mdns_dirty = self._mdns_dirty, {}
+        changed = []
+        for owner in dirty:
+            buf = self._evidence_buffer.get(owner)
+            if not buf:
+                continue
+            try:
+                host = await self.store.hosts.find_by_addr(owner)
+            except Exception:
+                host = None
+            if host is None:
+                continue
+            try:
+                previous = await self.store.verdicts.find_by_addr(owner)
+            except Exception:
+                previous = None
+            verdict = self.verdict_engine.compute(owner, buf)
+            self._evidence_buffer[owner] = list(verdict.evidence_chain)
+            for rule in self._rule_instances:
+                if type(rule).__name__ in self._REKEY_EXEMPT_RULES:
+                    continue
+                try:
+                    finding = await rule.evaluate(host, verdict, self.store)
+                    if finding:
+                        await self.store.findings.add(finding)
+                except Exception:
+                    logger.debug("Rule %s failed", type(rule).__name__, exc_info=True)
+            try:
+                await self.store.verdicts.upsert(verdict)
+            except Exception:
+                logger.debug("Verdict upsert failed for %s", owner, exc_info=True)
+                continue
+            await self._note_reattributed(owner, previous, verdict)
+            changed.append((owner, verdict))
+        self._mdns_last_flush = None
+        self._mdns_flushed.extend(changed)
+        if len(self._mdns_flushed) > 1000:
+            self._mdns_flushed = self._mdns_flushed[-1000:]
+        now = _time.monotonic()
+        if self._mdns_last_stats is None or now - self._mdns_last_stats >= self._MDNS_STATS_INTERVAL:
+            self._mdns_last_stats = now
+            logger.info("mDNS attribution: %s stats=%s", self._mdns.sizes(),
+                        dict(self._mdns.stats))
+        return changed
+
+    async def _note_reattributed(self, owner: str, previous, verdict) -> None:
+        """Informational finding when re-keyed records changed category/vendor."""
+        import time as _time
+        if previous is None:
+            return
+        if (previous.category == verdict.category and previous.vendor == verdict.vendor):
+            return
+        now = _time.monotonic()
+        last = self._mdns_reattr_finding.get(owner)
+        if last is not None and now - last < 3600:
+            return
+        self._mdns_reattr_finding[owner] = now
+        if len(self._mdns_reattr_finding) > 10_000:
+            self._mdns_reattr_finding.clear()
+        try:
+            from leetha.store.models import Finding, FindingRule, AlertSeverity
+            await self.store.findings.add(Finding(
+                hw_addr=owner, rule=FindingRule.MDNS_REATTRIBUTED,
+                severity=AlertSeverity.INFO,
+                message=(f"Identity updated from mDNS records reported by other hosts: "
+                         f"{previous.category or '-'}/{previous.vendor or '-'} -> "
+                         f"{verdict.category or '-'}/{verdict.vendor or '-'}"),
+            ))
+        except Exception:
+            logger.debug("mdns_reattributed finding failed", exc_info=True)
 
     def _fingerprint_lookup(self, protocol: str, packet: CapturedPacket) -> list:
         """Run protocol-specific fingerprint database lookups.
@@ -686,6 +914,12 @@ class Pipeline:
                     hits.append(m)
 
         elif protocol == "mdns":
+            # Full-message packets: the attributor already ran the lookup
+            # once per owned service, for the device that owns it.
+            if getattr(packet, "mdns_analysis", None) is not None:
+                return hits
+            if not data.get("service_type"):
+                return hits
             hits.extend(self._lookup.match_mdns_service(
                 service_type=data.get("service_type", ""),
                 name=data.get("name"),
@@ -911,8 +1145,11 @@ class Pipeline:
         if verdict and verdict.hostname:
             signals["hostname"] = verdict.hostname.lower()
 
-        # 2. Scan evidence for DHCP and mDNS signals
+        # 2. Scan evidence for DHCP and mDNS signals. Evidence re-keyed from
+        # another host's packets never drives an identity merge.
         for ev in self._evidence_buffer.get(hw_addr, []):
+            if self._is_rekeyed(ev) or ev.source in ("mdns_browse",):
+                continue
             if not signals.get("hostname") and getattr(ev, "hostname", None):
                 signals["hostname"] = ev.hostname.lower()
             raw = getattr(ev, "raw", None) or {}
