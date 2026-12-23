@@ -1,4 +1,4 @@
-"""Pipeline with record_sightings=False (leetha --service --no-web)."""
+"""Pipeline with record_sightings=False (leetha --no-sightings)."""
 import asyncio
 
 import leetha.processors  # trigger auto-discovery

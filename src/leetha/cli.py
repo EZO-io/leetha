@@ -174,7 +174,13 @@ console commands:
         "--no-web",
         action="store_true",
         default=False,
-        help="With --service: capture and analysis only, no web UI, no sightings stored",
+        help="With --service: capture and analysis only, no web UI",
+    )
+    parser.add_argument(
+        "--no-sightings",
+        action="store_true",
+        default=False,
+        help="Do not store sightings (the dashboard's packet history)",
     )
     parser.add_argument(
         "--remote",
@@ -746,6 +752,8 @@ def main():
         config.probe_enabled = True
     if getattr(args, "socket", None):
         config.socket_path = args.socket
+    if args.no_sightings:
+        config.record_sightings = False
 
     # Build InterfaceConfig list from all -i args
     from leetha.capture.interfaces import InterfaceConfig
@@ -757,8 +765,6 @@ def main():
     if args.service and args.no_web:
         import signal
         from leetha.app import LeethaApp
-
-        config.record_sightings = False
 
         async def _run_without_web():
             app = LeethaApp(interfaces=iface_configs or None)

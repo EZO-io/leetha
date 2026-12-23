@@ -48,7 +48,7 @@ class LeethaConfig:
     # Unix socket
     socket_path: str | None = None  # e.g. /tmp/leetha.sock
 
-    # Only the dashboard reads sightings; --no-web turns them off.
+    # Only the dashboard reads sightings; --no-sightings turns them off.
     record_sightings: bool = True
 
     # Active probing

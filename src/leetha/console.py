@@ -1021,6 +1021,8 @@ class LeethaConsole:
         iface_args: list[str] = []
         for iface in self.interfaces:
             iface_args.extend(["-i", iface.name])
+        if not self.config.record_sightings:
+            iface_args.append("--no-sightings")
         os.execvp("sudo", ["sudo", sys.executable, leetha_bin] + iface_args)
 
     async def _cmd_live(self, args: list[str]) -> None:
