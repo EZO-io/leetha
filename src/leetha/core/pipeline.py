@@ -60,9 +60,11 @@ class Pipeline:
 
     def __init__(self, store, verdict_engine: VerdictEngine | None = None,
                  on_verdict=None, on_arp=None, on_dhcp=None, on_gateway_hint=None,
-                 is_local_mac=None, on_new_host=None, lookup=None):
+                 is_local_mac=None, on_new_host=None, lookup=None,
+                 record_sightings: bool = True):
         self.store = store
         self.verdict_engine = verdict_engine or VerdictEngine()
+        self._record_sightings = record_sightings
         self._on_verdict = on_verdict          # async(hw_addr, verdict, packet)
         self._on_arp = on_arp                  # async(packet)
         self._on_dhcp = on_dhcp                # callable(packet) -- sync fire-and-forget
@@ -453,19 +455,20 @@ class Pipeline:
 
         # 2. Record sighting (non-fatal if it fails) — always record
         # regardless of evidence so protocol coverage stats are accurate
-        try:
-            sighting = Sighting(
-                hw_addr=hw_addr,
-                source=protocol,
-                payload=packet.fields,
-                analysis={"evidence_count": len(evidence_list)},
-                certainty=max((e.certainty for e in evidence_list), default=0.0),
-                interface=packet.interface,
-                network=packet.network,
-            )
-            await self.store.sightings.record(sighting)
-        except Exception:
-            logger.debug("Sighting record failed", exc_info=True)
+        if self._record_sightings:
+            try:
+                sighting = Sighting(
+                    hw_addr=hw_addr,
+                    source=protocol,
+                    payload=packet.fields,
+                    analysis={"evidence_count": len(evidence_list)},
+                    certainty=max((e.certainty for e in evidence_list), default=0.0),
+                    interface=packet.interface,
+                    network=packet.network,
+                )
+                await self.store.sightings.record(sighting)
+            except Exception:
+                logger.debug("Sighting record failed", exc_info=True)
 
         # 3. ALWAYS upsert host so every MAC we see appears in the devices
         # list, even if no processor generated evidence for this packet.

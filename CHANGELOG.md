@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-23 — Service mode without the web UI
+
+### Added
+- `--service --no-web`: capture and analysis on the saved interfaces without the web UI. In this mode
+  Leetha does not store sightings, which only the dashboard reads.
+
 ## [1.5.2] - 2026-10-02 — Memory bounds and storage scaling
 
 ### Added

@@ -17,6 +17,17 @@ def parse_interface_arg(spec: str) -> tuple[str, str, str | None]:
     return name, itype, label
 
 
+def _notify_systemd_ready():
+    """Tell systemd that Leetha has started (the unit is Type=notify)."""
+    address = os.environ.get("NOTIFY_SOCKET")
+    # Not set when Leetha runs outside systemd, e.g. by hand.
+    if not address:
+        return
+    import socket
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.sendto(b"READY=1", address)
+
+
 _TRUE_STRINGS = ("1", "true", "yes", "on")
 _FALSE_STRINGS = ("0", "false", "no", "off")
 
@@ -158,6 +169,12 @@ console commands:
         action="store_true",
         default=False,
         help="Service mode: web UI + auto-capture on saved interfaces, no prompts",
+    )
+    parser.add_argument(
+        "--no-web",
+        action="store_true",
+        default=False,
+        help="With --service: capture and analysis only, no web UI, no sightings stored",
     )
     parser.add_argument(
         "--remote",
@@ -736,6 +753,36 @@ def main():
     for spec in args.interface:
         name, itype, label = parse_interface_arg(spec)
         iface_configs.append(InterfaceConfig(name=name, type=itype, label=label))
+
+    if args.service and args.no_web:
+        import signal
+        from leetha.app import LeethaApp
+
+        config.record_sightings = False
+
+        async def _run_without_web():
+            app = LeethaApp(interfaces=iface_configs or None)
+            try:
+                await app.start()
+                _notify_systemd_ready()
+            except BaseException:
+                # An open database would keep the process alive until systemd's start timeout.
+                import traceback
+                traceback.print_exc()
+                os._exit(1)
+            stop = asyncio.Event()
+            loop = asyncio.get_running_loop()
+            loop.add_signal_handler(signal.SIGTERM, stop.set)
+            loop.add_signal_handler(signal.SIGINT, stop.set)
+            try:
+                await stop.wait()
+            finally:
+                await app.stop()
+                # A database close that timed out, or the cache preload, would keep the process alive.
+                os._exit(0)
+
+        asyncio.run(_run_without_web())
+        return
 
     if args.service:
         import signal
