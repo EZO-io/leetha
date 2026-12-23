@@ -40,7 +40,12 @@ def validate_pcap_file(path: Path, max_size_mb: int = DEFAULT_MAX_SIZE_MB) -> st
 
 
 def _classify_frame(frame, interface_tag: str):
-    """Run a raw scapy frame through the parser chain. Returns CapturedPacket(s) or None."""
+    """Run a raw scapy frame through the parser chain. Returns CapturedPacket(s) or None.
+
+    Every packet is stamped with the frame's capture time, so time windows
+    in the pipeline (mDNS attribution) behave the same on replay as live.
+    """
+    from leetha.capture.engine import stamp_frame_time
     for parser in PARSER_CHAIN:
         try:
             result = parser(frame)
@@ -55,8 +60,10 @@ def _classify_frame(frame, interface_tag: str):
                     continue
                 for pkt in result:
                     pkt.interface = interface_tag
+                    stamp_frame_time(pkt, frame)
                 return result
             result.interface = interface_tag
+            stamp_frame_time(result, frame)
             return result
         except Exception:
             continue

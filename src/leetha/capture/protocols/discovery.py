@@ -5,13 +5,16 @@ from leetha.capture.packets import CapturedPacket
 
 
 def parse_mdns(packet) -> CapturedPacket | None:
-    """Extract mDNS service info from scapy DNS packet on port 5353.
+    """Parse an mDNS packet (UDP 5353) into a full record model.
 
-    Looks for service types (_airplay._tcp, _http._tcp, etc.) and device names.
+    The complete :class:`~leetha.mdns.message.MdnsMessage` and its stateless
+    analysis ride on the packet as non-persisted attributes. ``fields`` holds
+    a small summary of what the *sender* owns, plus what it browses.
     """
     try:
         from scapy.layers.inet import IP, UDP
-        from scapy.layers.dns import DNS, DNSQR, DNSRR
+        from scapy.layers.inet6 import IPv6
+        from scapy.layers.dns import DNS
     except ImportError:
         return None
 
@@ -22,195 +25,74 @@ def parse_mdns(packet) -> CapturedPacket | None:
     if udp.dport != 5353 and udp.sport != 5353:
         return None
 
-    dns = packet[DNS]
-    service_type = None
-    name = None
+    from leetha.mdns.message import from_scapy
+    from leetha.mdns.analysis import analyze
+    from leetha.mdns.txt import interpret
 
-    # Check queries
-    if dns.qd:
-        qd_count = dns.qdcount if dns.qdcount is not None else len(dns.qd) if hasattr(dns.qd, '__len__') else 1
-        for i in range(qd_count):
-            try:
-                qname = dns.qd[i].qname.decode() if isinstance(dns.qd[i].qname, bytes) else str(dns.qd[i].qname)
-                if "._tcp." in qname or "._udp." in qname:
-                    parts = qname.rstrip(".").split(".")
-                    for j, part in enumerate(parts):
-                        if part.startswith("_") and j + 1 < len(parts) and parts[j+1] in ("_tcp", "_udp"):
-                            service_type = f"{part}.{parts[j+1]}"
-                            break
-            except (IndexError, AttributeError):
-                continue
+    if packet.haslayer(IP):
+        src_ip, dst_ip = packet[IP].src, packet[IP].dst
+    elif packet.haslayer(IPv6):
+        src_ip, dst_ip = packet[IPv6].src, packet[IPv6].dst
+    else:
+        src_ip, dst_ip = "0.0.0.0", None
 
-    # For unsolicited mDNS announcements (qdcount=0), extract service_type
-    # from answer PTR records (rrname like "_lutron._tcp.local.")
-    if service_type is None and dns.an:
-        an_count = dns.ancount if dns.ancount is not None else len(dns.an) if hasattr(dns.an, '__len__') else 0
-        for i in range(an_count):
-            try:
-                rr = dns.an[i]
-                rrname = rr.rrname.decode() if isinstance(rr.rrname, bytes) else str(rr.rrname)
-                if "._tcp." in rrname or "._udp." in rrname:
-                    parts = rrname.rstrip(".").split(".")
-                    for j, part in enumerate(parts):
-                        if part.startswith("_") and j + 1 < len(parts) and parts[j+1] in ("_tcp", "_udp"):
-                            service_type = f"{part}.{parts[j+1]}"
-                            break
-                    if service_type:
-                        # Also grab the instance name from PTR rdata
-                        if getattr(rr, 'type', 0) == 12 and hasattr(rr, 'rdata') and rr.rdata:
-                            rdata = rr.rdata.decode() if isinstance(rr.rdata, bytes) else str(rr.rdata)
-                            name = rdata
-                        break
-            except (IndexError, AttributeError):
-                continue
+    msg = from_scapy(packet[DNS], src_ip=src_ip, src_port=int(udp.sport),
+                     dst_port=int(udp.dport))
+    if msg.opcode != 0 or msg.rcode != 0:
+        return None
+    if not msg.questions and not msg.records:
+        return None
+    sender = (packet.src or "").lower()
+    analysis = analyze(msg, sender)
 
-    # Check answers for service names, TXT records, and SRV target hostname
-    txt_records = {}
-    srv_target = None   # SRV record target = the device's real .local hostname
-    srv_port = None     # SRV record port = service port number
-    if dns.an:
-        an_count = dns.ancount if dns.ancount is not None else len(dns.an) if hasattr(dns.an, '__len__') else 0
-        for i in range(an_count):
-            try:
-                rr = dns.an[i] if hasattr(dns, 'an') and dns.an else None
-                if rr is None:
-                    break
-                rrname = rr.rrname.decode() if isinstance(rr.rrname, bytes) else str(rr.rrname)
+    fields: dict = {"mdns_qr": msg.qr}
+    owned = analysis.self_claims()
+    first = next((c for c in owned if c.service_type), None) or (owned[0] if owned else None)
+    if first is not None:
+        fields["service_type"] = first.service_type
+        name = first.label or first.host
+        if name:
+            fields["name"] = name
+        if first.host:
+            fields["srv_target"] = first.host
+        if first.port:
+            fields["srv_port"] = first.port
+        if first.txt:
+            fields["txt_records"] = dict(first.txt)
+            facts = interpret(first.service_type, first.txt)
+            if facts.model:
+                fields["model"] = facts.model
+            if facts.apple_model:
+                fields["apple_model"] = facts.apple_model
+            if facts.friendly_name:
+                fields["friendly_name"] = facts.friendly_name
+            if facts.vendor:
+                fields["txt_manufacturer"] = facts.vendor
+    else:
+        fields["service_type"] = None
+        fields["name"] = None
+    owned_services = analysis.owned_service_types()
+    if owned_services:
+        fields["owned_services"] = owned_services[:16]
+    if analysis.browse_services:
+        fields["browse_services"] = analysis.browse_services[:16]
+    if analysis.roles:
+        fields["roles"] = sorted(analysis.roles)
+    if analysis.probe_hostnames:
+        fields["probe_hostnames"] = analysis.probe_hostnames[:4]
+    fields["record_count"] = len(analysis.claims)
 
-                rr_type = getattr(rr, 'type', 0)
-
-                # SRV record (type 33): target hostname + port.
-                # Scapy stores these as direct attributes, NOT in rdata.
-                if rr_type == 33:
-                    target = getattr(rr, 'target', None)
-                    if target:
-                        t = target.decode() if isinstance(target, bytes) else str(target)
-                        t = t.rstrip(".")
-                        if t.endswith(".local"):
-                            t = t[:-6]
-                        if t:
-                            srv_target = t
-                    port = getattr(rr, 'port', None)
-                    if port:
-                        srv_port = int(port)
-
-                # TXT record (type 16): key=value pairs
-                elif rr_type == 16 and hasattr(rr, 'rdata'):
-                    rdata = rr.rdata
-                    if isinstance(rdata, (bytes, bytearray)):
-                        pos = 0
-                        while pos < len(rdata):
-                            length = rdata[pos]
-                            pos += 1
-                            if length == 0 or pos + length > len(rdata):
-                                break
-                            txt_field = rdata[pos:pos + length].decode('utf-8', errors='replace')
-                            pos += length
-                            if '=' in txt_field:
-                                key, _, val = txt_field.partition('=')
-                                txt_records[key.strip().lower()] = val.strip()
-                    elif isinstance(rdata, list):
-                        for item in rdata:
-                            s = item.decode('utf-8', errors='replace') if isinstance(item, bytes) else str(item)
-                            if '=' in s:
-                                key, _, val = s.partition('=')
-                                txt_records[key.strip().lower()] = val.strip()
-
-                # PTR / other records with rdata
-                elif hasattr(rr, 'rdata') and rr.rdata:
-                    rdata = rr.rdata.decode() if isinstance(rr.rdata, bytes) else str(rr.rdata)
-                    if "._tcp." in rrname or "._udp." in rrname:
-                        name = rdata
-            except (IndexError, AttributeError):
-                continue
-    # Also check additional records for SRV target
-    for section in ('ar', 'ns'):
-        rr_section = getattr(dns, section, None)
-        if not rr_section:
-            continue
-        count = getattr(dns, f'{section}count', 0) or 0
-        for i in range(count):
-            try:
-                rr = rr_section[i]
-                if hasattr(rr, 'type') and rr.type == 33 and not srv_target:
-                    target = getattr(rr, 'target', None)
-                    if target:
-                        t = target.decode() if isinstance(target, bytes) else str(target)
-                        t = t.rstrip(".")
-                        if t.endswith(".local"):
-                            t = t[:-6]
-                        if t:
-                            srv_target = t
-            except (IndexError, AttributeError):
-                continue
-
-    # If no service type found, try to extract hostname from record names
-    hostname_from_local = None
-    if service_type is None:
-        if dns.an:
-            an_count = dns.ancount if dns.ancount is not None else len(dns.an) if hasattr(dns.an, '__len__') else 0
-            for i in range(an_count):
-                try:
-                    rr = dns.an[i]
-                    rrname = rr.rrname.decode() if isinstance(rr.rrname, bytes) else str(rr.rrname)
-                    rrname = rrname.rstrip(".")
-                    if rrname.endswith(".local"):
-                        hostname_from_local = rrname[:-6]
-                        break
-                except (IndexError, AttributeError):
-                    continue
-        if hostname_from_local is None:
-            return None
-
-    src_ip = packet[IP].src if packet.haslayer(IP) else "0.0.0.0"
-
-    # Clean mDNS instance names at the parser level
-    clean_name = name
-    if clean_name:
-        import re as _re
-        if "._tcp." in clean_name or "._udp." in clean_name:
-            clean_name = clean_name.split("._")[0]
-        clean_name = _re.sub(r'-[0-9a-f]{12,}$', '', clean_name, flags=_re.IGNORECASE)
-        if clean_name.endswith(".local"):
-            clean_name = clean_name[:-6]
-        clean_name = clean_name.rstrip(".") or name
-
-    fields = {
-        "service_type": service_type,
-        "name": clean_name,
-    }
-
-    if hostname_from_local and not fields.get("name"):
-        fields["name"] = hostname_from_local
-
-    if srv_target:
-        fields['srv_target'] = srv_target
-    if srv_port:
-        fields['srv_port'] = srv_port
-
-    if txt_records:
-        fields['txt_records'] = txt_records
-        if 'md' in txt_records:
-            fields['model'] = txt_records['md']
-        if 'fn' in txt_records:
-            fields['friendly_name'] = txt_records['fn']
-        if 'am' in txt_records:
-            fields['apple_model'] = txt_records['am']
-        elif 'model' in txt_records and str(txt_records['model']).startswith(
-            ('iPhone', 'iPad', 'Mac', 'iMac', 'AppleTV', 'AudioAccessory', 'Watch')
-        ):
-            fields['apple_model'] = txt_records['model']
-        if 'manufacturer' in txt_records:
-            fields['txt_manufacturer'] = txt_records['manufacturer']
-
-    return CapturedPacket(
+    out = CapturedPacket(
         protocol="mdns",
         hw_addr=packet.src,
         ip_addr=src_ip,
-        target_ip="224.0.0.251",
+        target_ip=dst_ip or "224.0.0.251",
         fields=fields,
         raw=bytes(packet) if hasattr(packet, '__bytes__') else None,
     )
+    out.mdns = msg
+    out.mdns_analysis = analysis
+    return out
 
 
 def parse_ssdp(packet) -> CapturedPacket | None:

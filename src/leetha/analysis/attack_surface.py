@@ -508,9 +508,10 @@ class MDNSDetectedRule:
                 dev = ctx.device_map.get(mac)
                 affected[mac] = _device_info(dev) if dev else {"mac": mac}
             raw = _parse_raw_data(obs)
-            svc = raw.get("service_type", "")
-            if svc and svc not in services:
-                services.append(svc)
+            owned = raw.get("owned_services")
+            for svc in (owned if isinstance(owned, list) else [raw.get("service_type", "")]):
+                if svc and svc not in services:
+                    services.append(svc)
         return [Finding(
             rule_id=self.rule_id,
             name=self.name,

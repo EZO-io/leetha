@@ -87,6 +87,13 @@ async def run_import(args) -> None:
                         "Pipeline failed for %s packet", pkt.protocol, exc_info=True
                     )
 
+            # Recompute verdicts for devices that received re-attributed
+            # mDNS records during the import.
+            try:
+                await pipeline.flush_mdns(force=True)
+            except Exception:
+                logger.warning("mDNS flush failed after import", exc_info=True)
+
             # Summary
             table = Table(title=f"Import Complete: {filepath.name}")
             table.add_column("Metric", style="cyan")

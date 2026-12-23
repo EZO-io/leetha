@@ -23,6 +23,10 @@ class CapturedPacket:
     raw: bytes | None = None               # original frame bytes
     interface: str | None = None           # capture interface name
     network: str | None = None             # CIDR network
+    # Full mDNS message and its per-packet analysis. Not persisted and not
+    # sent over WebSocket -- only ``fields`` is.
+    mdns: object | None = field(default=None, repr=False, compare=False)
+    mdns_analysis: object | None = field(default=None, repr=False, compare=False)
 
     def get(self, key: str, default=None):
         """Shorthand for fields.get()."""

@@ -135,6 +135,9 @@ class NameResolutionProcessor(Processor):
     # a known-CID allowlist) strips category/platform/vendor when the
     # packet is likely a reflection.
     _EXCLUSIVE_SERVICES: dict[str, dict] = {
+        # Windows Delivery Optimization: Windows 10/11 desktops and laptops.
+        # No vendor -- the hardware maker is not Microsoft.
+        "_dosvc._tcp": {"category": "workstation", "platform": "Windows", "certainty": 0.85},
         # Apple
         "_apple-mobdev2._tcp": {"vendor": "Apple", "category": "phone", "platform": "iOS", "certainty": 0.97},
         "_apple-mobdev._tcp": {"vendor": "Apple", "category": "phone", "platform": "iOS", "certainty": 0.97},
@@ -181,6 +184,16 @@ class NameResolutionProcessor(Processor):
     })
 
     def _analyze_mdns(self, packet: CapturedPacket) -> list[Evidence]:
+        # Packets parsed into a full message are attributed record by record
+        # in the pipeline (leetha.mdns.attributor), which needs the address
+        # book and name directory. Nothing here may assume the records
+        # describe the sender.
+        if getattr(packet, "mdns_analysis", None) is not None:
+            return []
+        return self._analyze_mdns_flat(packet)
+
+    def _analyze_mdns_flat(self, packet: CapturedPacket) -> list[Evidence]:
+        """Compatibility path for flat-field packets (no MdnsMessage)."""
         from leetha.evidence.hostname import is_valid_hostname
         evidence = []
         service_type = packet.get("service_type")
@@ -318,18 +331,7 @@ class NameResolutionProcessor(Processor):
             hap_ci = txt_records.get("ci")
             hap_category = None
             if hap_ci:
-                _HAP_CATEGORIES = {
-                    "1": "other", "2": "bridge", "3": "fan",
-                    "5": "garage_door", "6": "smart_lighting",
-                    "7": "smart_lock", "8": "smart_plug",
-                    "9": "smart_plug", "10": "sensor",
-                    "11": "smart_plug", "12": "thermostat",
-                    "13": "sensor", "14": "security_system",
-                    "17": "sensor", "22": "sensor",
-                    "28": "sprinkler", "29": "faucet",
-                    "30": "smart_display", "31": "smart_speaker",
-                    "32": "media_player",
-                }
+                from leetha.mdns.txt import HAP_CATEGORIES as _HAP_CATEGORIES
                 hap_category = _HAP_CATEGORIES.get(str(hap_ci))
 
             # Reflected mDNS must not leak TXT-record metadata (model,
@@ -360,35 +362,17 @@ class NameResolutionProcessor(Processor):
 
         # Apple model code lookup from mDNS TXT 'am' field
         apple_model_code = packet.get("apple_model")
-        if apple_model_code:
+        if apple_model_code and not belongs_to_other_device:
             try:
-                from leetha.fingerprint.lookup import ModelLookup
-                amap = ModelLookup.APPLE_MODEL_MAP
-                friendly = amap.get(apple_model_code, apple_model_code)
-                # Infer category from the model code prefix
-                if apple_model_code.startswith("iPhone"):
-                    a_cat = "phone"
-                elif apple_model_code.startswith("iPad"):
-                    a_cat = "tablet"
-                elif apple_model_code.startswith("AudioAccessory"):
-                    a_cat = "smart_speaker"
-                elif apple_model_code.startswith("AppleTV"):
-                    a_cat = "media_player"
-                elif apple_model_code.startswith("Watch"):
-                    a_cat = "wearable"
-                elif apple_model_code.startswith("MacBook"):
-                    a_cat = "laptop"
-                elif apple_model_code.startswith(("iMac", "Mac")):
-                    a_cat = "desktop"
-                else:
-                    a_cat = None
+                from leetha.mdns.txt import apple_model_info
+                friendly, a_cat, a_plat = apple_model_info(apple_model_code)
                 evidence.append(Evidence(
                     source="mdns_apple_model", method="exact",
                     certainty=0.92,
                     vendor="Apple",
                     model=friendly,
                     category=a_cat,
-                    platform="iOS/macOS",
+                    platform=a_plat,
                     raw={"apple_model_code": apple_model_code,
                          "resolved_name": friendly},
                 ))

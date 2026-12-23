@@ -21,7 +21,12 @@ def _parse_observation_title(source_type: str, raw_data_str: str) -> str:
         return f"ARP: {ip}" if ip else "ARP exchange"
     elif source_type == "mdns":
         svc = data.get("service") or data.get("name")
-        return f"mDNS service: {svc}" if svc else "mDNS announcement"
+        if svc:
+            return f"mDNS service: {svc}"
+        browsed = data.get("browse_services")
+        if browsed:
+            return "mDNS browse: " + ", ".join(browsed[:4])
+        return "mDNS announcement"
     elif source_type == "dns":
         q = data.get("query") or data.get("name")
         return f"DNS query: {q}" if q else "DNS activity"

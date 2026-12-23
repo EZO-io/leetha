@@ -318,6 +318,9 @@ class FindingRule(StrEnum):
     # Phase A.4 — presence rules
     DEVICE_WENT_OFFLINE = "device_went_offline"
     DEVICE_CAME_ONLINE = "device_came_online"
+    # Informational: a device's identity changed because mDNS records
+    # reported by another host were re-attributed to it.
+    MDNS_REATTRIBUTED = "mdns_reattributed"
 
 
 @dataclass

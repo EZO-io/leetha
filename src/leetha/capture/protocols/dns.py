@@ -111,6 +111,12 @@ def parse_dns_answer(packet) -> list[CapturedPacket]:
         return []
     if IP not in packet and IPv6 not in packet:
         return []
+    # mDNS (UDP 5353) is handled by parse_mdns, which attributes each
+    # record to its owner. Returning it here would hand every record to the
+    # sender as a "dns_answer".
+    from scapy.layers.inet import UDP
+    if UDP in packet and 5353 in (packet[UDP].sport, packet[UDP].dport):
+        return []
 
     dns = packet[DNS]
 

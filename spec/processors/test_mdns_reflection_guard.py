@@ -229,7 +229,7 @@ def test_mdns_txt_records_from_real_oui_keep_full_identity():
             "txt_records": {
                 "md": "SmartBulb v1",
                 "manufacturer": "AcmeIoT",
-                "ci": "6",  # HAP smart_lighting
+                "ci": "5",  # HAP lightbulb -> smart_lighting (6 is a lock)
                 "fn": "Living Room",
             },
         },

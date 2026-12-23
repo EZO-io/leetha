@@ -12,6 +12,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `--service --no-web`: capture and analysis on the saved interfaces without the web UI.
 - `--no-sightings`: do not store sightings, which only the dashboard reads.
+- mDNS record attribution (`leetha.mdns`): each mDNS record goes to the device it describes,
+  not to the packet's sender. Records about a device whose IP is not known yet are held until
+  ARP or DHCP names it.
+- `mdns_browse` (services a device looks for) and `mdns_probe` (host name a device claims)
+  evidence, and an informational `mdns_reattributed` finding.
+- `_dosvc._tcp` (Windows Delivery Optimization) in mDNS identifies a Windows workstation.
+
+### Changed
+- Requires `scapy>=2.6`. Older versions return only the first record of each DNS section.
+
+### Fixed
+- Known answers in mDNS queries no longer give the sender another device's identity, hostname
+  or model (for example a MacBook shown as an iPhone, or named "Android").
+- Browsing a service (`_googlecast`, `_ipp`) no longer makes a device a smart speaker or printer.
+- A Bonjour Sleep Proxy no longer takes the identity of the Mac it answers for.
+- Devices on private MACs keep their mDNS identity when the packet proves ownership.
+- mDNS responses are parsed as mDNS, not as `dns_answer`.
+- Apple model codes now set the model, category and OS (`mdns_apple_model` was never emitted).
+- HomeKit category codes follow the HAP specification.
 
 ## [1.5.2] - 2026-10-02 — Memory bounds and storage scaling
 

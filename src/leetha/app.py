@@ -547,6 +547,24 @@ class LeethaApp:
                 self._broadcast_finding_threadsafe(
                     finding, self.event_subscribers, main_loop)
 
+        def _push_owner_updates():
+            """WebSocket events for devices updated by re-keyed mDNS records."""
+            if not self.event_subscribers or main_loop is None:
+                thread_pipeline.take_flushed()
+                return
+            for mac, verdict in thread_pipeline.take_flushed():
+                event = {
+                    "type": "device_update", "mac": mac,
+                    "verdict": verdict.to_dict() if hasattr(verdict, "to_dict") else {},
+                    "packet": {"protocol": "mdns", "src_mac": mac,
+                               "fields": {"reattributed": True}},
+                }
+                for sub in list(self.event_subscribers):
+                    try:
+                        main_loop.call_soon_threadsafe(_safe_enqueue, sub, event)
+                    except RuntimeError:
+                        pass
+
         processed = 0
         errors = 0
         try:
@@ -555,6 +573,11 @@ class LeethaApp:
                     pkt = self.packet_queue.get(timeout=0.25)
                 except _queue_mod.Empty:
                     loop.run_until_complete(thread_store.sightings.flush())
+                    try:
+                        loop.run_until_complete(thread_pipeline.flush_mdns(force=True))
+                        _push_owner_updates()
+                    except Exception:
+                        logger.debug("mDNS flush failed", exc_info=True)
                     continue
                 except Exception:
                     continue
@@ -562,6 +585,7 @@ class LeethaApp:
                 try:
                     loop.run_until_complete(thread_pipeline.process(pkt))
                     processed += 1
+                    _push_owner_updates()
 
                     # Fetch verdict for WS event and security checks
                     verdict = None
@@ -609,6 +633,10 @@ class LeethaApp:
         except Exception:
             logger.error("Process thread crashed", exc_info=True)
         finally:
+            try:
+                loop.run_until_complete(thread_pipeline.flush_mdns(force=True))
+            except Exception:
+                pass
             try:
                 loop.run_until_complete(thread_store.close())
                 loop.run_until_complete(thread_legacy_db.close())

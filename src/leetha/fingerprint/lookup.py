@@ -951,21 +951,8 @@ class SignatureMatcher:
             a_code = packet_data["apple_model"]
             apple_blob = self._fetch_json("apple_devices")
             apple_record = ((apple_blob or {}).get("entries") or {}).get(a_code, {})
-            a_name = apple_record.get("name") or self.APPLE_MODEL_MAP.get(a_code, a_code)
-            a_dtype = "media_player"
-            if a_code.startswith("AudioAccessory"):
-                a_dtype = "smart_speaker"
-            elif a_code.startswith("AppleTV"):
-                a_dtype = "media_player"
-            elif a_code.startswith("iPhone"):
-                a_dtype = "phone"
-            elif a_code.startswith("iPad"):
-                a_dtype = "tablet"
-            elif a_code.startswith("MacBook"):
-                a_dtype = "laptop"
-            elif a_code.startswith("iMac"):
-                a_dtype = "desktop"
-
+            from leetha.mdns.txt import apple_model_info
+            a_name, a_dtype, a_os = apple_model_info(a_code, self)
             hits.append(FingerprintMatch(
                 source="mdns_txt",
                 match_type="exact",
@@ -973,7 +960,7 @@ class SignatureMatcher:
                 model=a_name,
                 device_type=a_dtype,
                 manufacturer="Apple",
-                os_family="iOS" if a_code.startswith("iPhone") else None,
+                os_family=a_os,
                 raw_data={
                     "apple_model_code": a_code,
                     "soc": apple_record.get("soc"),
